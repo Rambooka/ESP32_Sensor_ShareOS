@@ -51,12 +51,14 @@ static bool wifiWasUp = false;
 static bool published = false;   // nothing sent yet: send the first reading at once
 
 // Print the same line on the native USB port and on the UART port.
-static void out(const char *line) {
+static void out(const char *line)
+{
   Serial.println(line);
   Serial0.println(line);
 }
 
-static void outf(const char *fmt, ...) {
+static void outf(const char *fmt, ...)
+{
   char line[96];
   va_list args;
   va_start(args, fmt);
@@ -71,7 +73,8 @@ static uint32_t flashUntil = 0;
 static uint8_t flashR, flashG, flashB;
 
 // Sends a colour to the LED, only when it differs from what is showing.
-static void setLed(uint8_t r, uint8_t g, uint8_t b) {
+static void setLed(uint8_t r, uint8_t g, uint8_t b)
+{
   static uint32_t showing = 0xFFFFFFFF;
   uint32_t colour = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
   if (colour == showing) return;
@@ -80,14 +83,16 @@ static void setLed(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 // Shows a colour for LED_FLASH_MS, then the LED goes back to the status.
-static void flashLed(bool r, bool g, bool b) {
+static void flashLed(bool r, bool g, bool b)
+{
   flashR = r ? 255 : 0;   // flashes are at full brightness so they stand out
   flashG = g ? 255 : 0;
   flashB = b ? 255 : 0;
   flashUntil = millis() + LED_FLASH_MS;
 }
 
-static void updateLed() {
+static void updateLed()
+{
   if (LED_BRIGHTNESS == 0) return;
   uint32_t now = millis();
   if (flashUntil != 0) {
@@ -110,7 +115,8 @@ static void updateLed() {
 }
 
 // Keeps WiFi and MQTT connected without ever blocking the sensor loop for long.
-static void serviceNetwork() {
+static void serviceNetwork()
+{
   bool wifiUp = WiFi.status() == WL_CONNECTED;
   if (wifiUp != wifiWasUp) {
     wifiWasUp = wifiUp;
@@ -138,7 +144,8 @@ static void serviceNetwork() {
   }
 }
 
-static void publishReading(float rh, float degC) {
+static void publishReading(float rh, float degC)
+{
   char value[16];
   snprintf(value, sizeof(value), "%.1f", degC);
   bool ok = mqtt.publish(MQTT_TOPIC_PREFIX "/temperature", value, true);
@@ -148,7 +155,8 @@ static void publishReading(float rh, float degC) {
   if (ok) flashLed(false, false, true);   // blue
 }
 
-void setup() {
+void setup()
+{
   Serial.begin(115200);     // native USB CDC
   Serial.setTxTimeoutMs(0); // don't stall when nothing is listening on USB
   Serial0.begin(115200);    // UART0 (USB-serial chip)
@@ -166,7 +174,8 @@ void setup() {
   outf("AM2302 sensor \"%s\" ready, joining WiFi \"%s\"", DEVICE_NAME, WIFI_SSID);
 }
 
-void loop() {
+void loop()
+{
   serviceNetwork();
   updateLed();
 
