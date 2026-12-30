@@ -85,6 +85,25 @@ button:disabled { opacity: .45; cursor: default; }
 .fw-old, .fw-ok { color: var(--text-2); font-size: 12px; }
 .fw-old { font-weight: 600; color: var(--text); }
 .result { font-weight: 600; }
+#alerts-now { border-color: var(--serious); margin-bottom: 14px; }
+#alerts-now h2 { color: var(--serious); margin-bottom: 6px; }
+#alerts-now ul, #alert-log { list-style: none; margin: 0; padding: 0; }
+#alerts-now li { padding: 2px 0; }
+.card.alert { border-color: var(--serious); }
+.alert-line { color: var(--serious); font-size: 12.5px; font-weight: 600; margin-top: 4px; }
+#alerts { margin-top: 20px; }
+#alerts h3 { font-size: 13px; margin: 16px 0 4px; font-weight: 650; }
+#limits th, #limits td { text-align: left; }
+#limits th small { display: block; font-weight: 400; }
+#limits input, #offline-minutes { font: inherit; color: var(--text); background: var(--page); border: 1px solid var(--border);
+  border-radius: 6px; padding: 3px 6px; width: 76px; font-variant-numeric: tabular-nums; }
+#limits input:focus-visible, #offline-minutes:focus-visible { outline: 2px solid var(--s1); outline-offset: 1px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 12px; }
+.row label { display: inline-flex; align-items: center; gap: 6px; }
+#alert-msg { color: var(--text-2); }
+#alert-log li { padding: 3px 0; border-top: 1px solid var(--grid); font-size: 13px; display: flex; gap: 10px; }
+#alert-log time { color: var(--text-2); font-variant-numeric: tabular-nums; flex: none; width: 96px; }
+#alert-log .raised { font-weight: 600; }
 .result.ok { color: var(--good); }
 .result.bad { color: var(--serious); }
 </style>
@@ -99,9 +118,31 @@ button:disabled { opacity: .45; cursor: default; }
     <button id="fwd" aria-label="Later">&rsaquo;</button>
     <a class="btn" id="csv" href="#">CSV</a>
   </header>
+  <section class="panel" id="alerts-now" hidden>
+    <h2 id="alerts-title"></h2>
+    <ul id="alerts-list"></ul>
+  </section>
   <section class="cards" id="cards"></section>
   <p class="note" id="note">Loading the history…</p>
   <section id="charts"></section>
+  <section class="panel" id="alerts">
+    <div class="chart-head">
+      <h2>Alerts <span class="unit">limits per room · a board that goes offline</span></h2>
+    </div>
+    <table id="limits"></table>
+    <div class="row">
+      <label>Alert when a board has sent nothing for
+        <input id="offline-minutes" type="number" min="0" max="1440" step="1"> minutes <span class="muted">(0: never)</span></label>
+      <label><input id="notify" type="checkbox"> Windows notification for a new alert</label>
+    </div>
+    <div class="row">
+      <button id="alert-save">Save</button>
+      <button id="alert-test">Send a test notification</button>
+      <span id="alert-msg" role="status"></span>
+    </div>
+    <h3>Recent</h3>
+    <ul id="alert-log"></ul>
+  </section>
   <section class="panel" id="firmware">
     <div class="chart-head">
       <h2>Firmware <span class="unit">update over WiFi · <span id="fw-pc"></span></span></h2>
@@ -170,7 +211,8 @@ function drawCards(state) {
   const box = $("cards");
   box.replaceChildren();
   for (const r of state.rooms) {
-    const card = el("article", { class: "panel card" });
+    const mine = (state.alerts || []).filter((a) => a.room === r.name);
+    const card = el("article", { class: "panel card" + (mine.length ? " alert" : "") });
     const h = el("h2");
     const sw = el("span", { class: "swatch" });
     sw.style.background = colour(r.name);
@@ -198,6 +240,7 @@ function drawCards(state) {
       : newest == null ? "Last values the broker kept" + (r.status === "online" ? "; waiting for a new one" : "")
       : "Updated " + ago(state.now - newest);
     card.append(el("div", { class: "age" }, age + (r.ip ? " · " + r.ip : "")));
+    for (const a of mine) card.append(el("div", { class: "alert-line" }, "⚠ " + a.text));
     box.append(card);
   }
 }
@@ -403,6 +446,111 @@ function drawCharts() {
   for (const n of names) drawChart(n, history.series[n]);
 }
 
+/* ---------- alerts ---------- */
+
+const LIMIT_COLS = [["temperature", "min", "Temperature", "lowest, °C"], ["temperature", "max", "Temperature", "highest, °C"],
+  ["humidity", "min", "Humidity", "lowest, %"], ["humidity", "max", "Humidity", "highest, %"],
+  ["rssi", "min", "WiFi signal", "weakest, dBm"]];
+let alertsShown = "";            // the alerts last drawn, to fetch the log again when they change
+
+function drawAlertsNow(state) {
+  const list = state.alerts || [];
+  $("alerts-now").hidden = !list.length;
+  document.title = (list.length ? `(${list.length}) ` : "") + "Room sensors";
+  $("alerts-title").textContent = `⚠ ${list.length} ${list.length === 1 ? "alert" : "alerts"}`;
+  $("alerts-list").replaceChildren(...list.map((a) => {
+    const li = el("li");
+    li.append(el("b", {}, a.room === "*" ? "Dashboard" : a.room), ` · ${a.text} · since ${stamp(a.since)}`);
+    return li;
+  }));
+  const key = list.map((a) => a.room + a.kind).join();
+  if (key !== alertsShown) { alertsShown = key; loadAlertLog(); }
+}
+
+const stamp = (t) => {
+  const d = new Date(t * 1000), today = new Date().toDateString() === d.toDateString();
+  return (today ? "" : dayMonth(d) + " ") + clock(d);
+};
+
+// the limits: one row for all rooms, one per room; an empty field of a room means "as for all rooms"
+function drawLimits(settings) {
+  const table = $("limits");
+  table.replaceChildren();
+  const hr = el("tr");
+  hr.append(el("th", {}, "Room"));
+  for (const [, , label, sub] of LIMIT_COLS) { const th = el("th", {}, label); th.append(el("small", {}, sub)); hr.append(th); }
+  table.append(hr);
+  const all = settings.limits["*"] || {};
+  for (const who of ["*", ...rooms]) {
+    const tr = el("tr");
+    tr.append(el("td", {}, who === "*" ? "All rooms" : who));
+    for (const [kind, side, label, sub] of LIMIT_COLS) {
+      const own = ((settings.limits[who] || {})[kind] || {})[side];
+      const dflt = (all[kind] || {})[side];
+      const input = el("input", { type: "number", step: "any", "data-who": who, "data-kind": kind, "data-side": side,
+        "aria-label": `${who === "*" ? "All rooms" : who}: ${label}, ${sub}`,
+        placeholder: who === "*" ? "none" : dflt != null ? String(dflt) : "none" });
+      if (own != null) input.value = own;
+      const td = el("td"); td.append(input); tr.append(td);
+    }
+    table.append(tr);
+  }
+  $("offline-minutes").value = settings.offline_minutes;
+  $("notify").checked = settings.notify;
+}
+
+function drawAlertLog(log) {
+  const box = $("alert-log");
+  if (!log.length) { box.replaceChildren(el("li", { class: "muted" }, "No alerts so far.")); return; }
+  box.replaceChildren(...log.map((e) => {
+    const li = el("li", { class: e.raised ? "raised" : "muted" });
+    li.append(el("time", {}, stamp(e.t)), el("span", {}, `${e.raised ? "⚠" : "✓"} ${e.room === "*" ? "Dashboard" : e.room}: ${e.text}`));
+    return li;
+  }));
+}
+
+async function loadAlertLog() {
+  try { drawAlertLog((await (await fetch("/api/alerts")).json()).log); } catch (e) { /* next time */ }
+}
+
+async function loadAlerts() {
+  try {
+    const a = await (await fetch("/api/alerts")).json();
+    drawLimits(a.settings);
+    drawAlertLog(a.log);
+  } catch (e) { /* loadState shows the message */ }
+}
+
+async function post(path, body) {
+  return (await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Sensorboard": "1" },
+    body: JSON.stringify(body) })).json();
+}
+
+$("alert-save").onclick = async () => {
+  const limits = {};
+  for (const input of $("limits").querySelectorAll("input")) {
+    if (input.value.trim() === "") continue;
+    const { who, kind, side } = input.dataset;
+    ((limits[who] = limits[who] || {})[kind] = limits[who][kind] || {})[side] = Number(input.value);
+  }
+  const msg = $("alert-msg");
+  try {
+    const answer = await post("/api/alerts", { limits, offline_minutes: Number($("offline-minutes").value || 0), notify: $("notify").checked });
+    msg.textContent = answer.error ? "Not saved: " + answer.error : "Saved. Alerts follow within 10 seconds.";
+    if (!answer.error) drawLimits(answer.settings);
+  } catch (e) { msg.textContent = "Not saved: the dashboard program did not answer."; }
+};
+
+$("alert-test").onclick = async () => {
+  const msg = $("alert-msg");
+  msg.textContent = "Sending…";
+  try {
+    const answer = await post("/api/alerts/test", {});
+    msg.textContent = answer.error ? "No notification: " + answer.error
+      : "Sent. If nothing appeared, check Windows Settings > System > Notifications (Windows PowerShell, Do not disturb).";
+  } catch (e) { msg.textContent = "The dashboard program did not answer."; }
+};
+
 /* ---------- firmware updates ---------- */
 
 let lastState = null;
@@ -502,6 +650,7 @@ async function loadState() {
     if (!rooms.length) rooms = state.rooms.map((r) => r.name);
     lastState = state;
     drawCards(state);
+    drawAlertsNow(state);
     drawFirmware();
   } catch (e) {
     $("cards").replaceChildren(el("p", { class: "note" }, "The dashboard program is not running. Start it again with: python tools/sensorboard.py"));
@@ -530,7 +679,7 @@ let resizeTimer;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 150); });
 
 drawControls();
-loadState().then(loadHistory);
+loadState().then(() => { loadHistory(); loadAlerts(); });
 loadOta();
 setInterval(loadState, 5000);
 setInterval(() => { if (!end) loadHistory(); }, 60000);

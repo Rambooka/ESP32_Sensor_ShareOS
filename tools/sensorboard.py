@@ -7,7 +7,8 @@ It reads along at the MQTT broker (signed in as each room from secrets.ini),
 keeps what it sees in tools/data/sensorboard.db and serves a page on
 http://localhost:8765. Graphs for day, week, month and year, with one graph per
 kind of value and every room in it. The page also has a Firmware section that
-sends new firmware to rooms over WiFi (what tools/ota.py does).
+sends new firmware to rooms over WiFi (what tools/ota.py does), and alerts
+(alerts.py): a room passes a limit set on the page, or a board goes offline.
 
 The graphs show the history the NAS keeps, when secrets.ini has a NAS account
 under [nas] (see nas.py). Without one, or while the NAS does not answer, they
@@ -29,6 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import ota
+from alerts import Alerts, SettingsRefused, notify
 from common import (MiniMqtt, MqttError, SettingsError, firmware_version, load_nas, load_settings,
                     room_build)
 from nas import NasHistory
@@ -64,6 +66,8 @@ class Store:
                          "link": "connecting"} for r in rooms}
         self.built = (0, "dev", {})                # (when asked, version this PC would build, per room what)
         self.stored = {}                           # (room, name) -> time of the last stored point
+        self.heard = {}                            # room -> time of its last message that was not a kept one
+        self.alerts = None                         # set by main(): the alerts shown with the state
 
     def link(self, room, text):
         with self.lock:
@@ -72,6 +76,8 @@ class Store:
     def message(self, room, name, payload, retained):
         now = int(time.time())
         with self.lock:
+            if not retained:
+                self.heard[room] = now
             if name in ("status", "ip", "version", "board", "sensor_type"):
                 self.info[room][name] = payload
                 return
@@ -98,9 +104,11 @@ class Store:
 
     def state(self):
         firmware, builds = self.firmware()
+        alerts = self.alerts.now() if self.alerts else []
         with self.lock:
             return {
                 "now": int(time.time()),
+                "alerts": alerts,
                 "firmware": firmware,
                 # "build": what platformio.ini makes for the room, to compare with what the board reports
                 "rooms": [{"name": r, **self.info[r], "values": self.latest[r], "build": builds.get(r, {})}
@@ -259,7 +267,22 @@ def follow_room(store, host, port, room, password, stopping):
         stopping.wait(10)
 
 
-def make_handler(store, history, updater, port):
+def watch(store, alerts, stopping):
+    """Checks the alerts every 10 s, for as long as the dashboard runs."""
+    while not stopping.wait(10):
+        try:
+            with store.lock:
+                heard = dict(store.heard)
+            raised, cleared = alerts.check(store.state()["rooms"], heard)
+            for room, text in raised:
+                print("%s  ALERT  %s: %s" % (time.strftime("%H:%M:%S"), room, text))
+            for room, text in cleared:
+                print("%s  ok     %s: %s" % (time.strftime("%H:%M:%S"), room, text))
+        except Exception as e:                  # a fault here must not end the watching
+            print("alert check failed: %s" % e)
+
+
+def make_handler(store, history, alerts, updater, port):
     # A page of another site, open in the same browser, must not be able to
     # start an update: only requests from this page itself are taken.
     own = ("http://localhost:%d" % port, "http://127.0.0.1:%d" % port)
@@ -269,18 +292,34 @@ def make_handler(store, history, updater, port):
             pass
 
         def do_POST(self):
-            if (urlparse(self.path).path != "/api/ota" or self.headers.get("Origin") not in own
-                    or self.headers.get("X-Sensorboard") != "1"):
+            path = urlparse(self.path).path
+            if (path not in ("/api/ota", "/api/alerts", "/api/alerts/test")
+                    or self.headers.get("Origin") not in own or self.headers.get("X-Sensorboard") != "1"):
                 self.send_error(403)
                 return
             try:
-                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or 0) or b"{}")
-                names = [str(n) for n in body.get("rooms", [])]
-                force = [str(n) for n in body.get("force", [])]
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                if length > 65536:
+                    raise ValueError
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError
+                if path == "/api/alerts":
+                    try:
+                        answer = {"error": None, "settings": alerts.save(body)}
+                    except SettingsRefused as e:
+                        answer = {"error": str(e)}
+                elif path == "/api/alerts/test":
+                    answer = {"error": notify("Room sensors: test", "Notifications from the dashboard work.",
+                                              wait=True)}
+                else:
+                    names = [str(n) for n in body.get("rooms", [])]
+                    force = [str(n) for n in body.get("force", [])]
+                    answer = {"error": updater.start(names, force)}
             except (ValueError, AttributeError, TypeError):
                 self.send_error(400)
                 return
-            self.reply(json.dumps({"error": updater.start(names, force)}), "application/json")
+            self.reply(json.dumps(answer), "application/json")
 
         def reply(self, body, kind, extra=None):
             data = body if isinstance(body, bytes) else body.encode("utf-8")
@@ -309,6 +348,8 @@ def make_handler(store, history, updater, port):
                 self.reply(json.dumps(store.state()), "application/json")
             elif url.path == "/api/ota":
                 self.reply(json.dumps(updater.state()), "application/json")
+            elif url.path == "/api/alerts":
+                self.reply(json.dumps(alerts.overview()), "application/json")
             elif url.path == "/api/history":
                 self.reply(json.dumps(history.graphs(rng, end)), "application/json")
             elif url.path == "/api/export.csv":
@@ -356,7 +397,11 @@ def main():
     account = load_nas()
     nas = NasHistory(rooms=rooms, **account) if account else None
     history = History(store, nas)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, history, updater, args.port))
+    alerts = Alerts(rooms, DATA, store.db, store.lock)
+    store.alerts = alerts
+    threading.Thread(target=watch, args=(store, alerts, stopping), daemon=True).start()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port),
+                                 make_handler(store, history, alerts, updater, args.port))
     print("Sensor dashboard on %s  (Ctrl+C stops it)" % address)
     print("Reading %d rooms from the broker at %s:%d" % (len(rooms), host, port))
     if nas:

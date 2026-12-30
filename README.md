@@ -248,6 +248,8 @@ of the one already running.
   hide or show its line. With one room shown, the band is lowest to highest.
 - **Table** under each graph on request: lowest, mean, highest and latest.
 - **CSV** downloads the recorded values of the period shown.
+- **Alerts**: warns when a room passes a limit you set or a board goes
+  offline; see [Alerts](#alerts) below.
 - **Firmware**: each board's chip, sensor type and firmware version, whether
   that version is the one this PC would send ("current" or "update
   available"), and buttons to update one room or all online rooms over WiFi,
@@ -314,6 +316,41 @@ NAS refuses the account, it does not try again until restarted, because the NAS
 locks an account for 10 minutes after 5 wrong passwords.
 
 The page is served to this PC only and has no sign-in.
+
+#### Alerts
+
+The dashboard watches the rooms while it is running and raises an alert when:
+
+- **a value passes a limit**: temperature or humidity above or below what you
+  allow, or a WiFi signal weaker than you allow;
+- **a board goes offline**: the broker reports it gone, or it has sent nothing
+  for a number of minutes (5 unless you change it; 0 switches this off);
+- **the NAS cannot be reached** from this PC for a minute and a half.
+
+An alert shows as a red box at the top of the page, on the room's card and as a
+number in the browser tab's title. A new alert also gives a Windows
+notification, so the page does not have to be open, only the dashboard running.
+
+Set the limits in the **Alerts** section of the page:
+
+- The row "All rooms" holds the limits for every room. Empty means no limit.
+- A room's own row replaces single values of it: with 70 for all rooms and 90
+  in one room's row, that room alerts above 90. A greyed number in a room's row
+  is the value it takes from "All rooms".
+- **Save** applies them; alerts follow within 10 seconds.
+- **Send a test notification** shows one right away. If none appears, look in
+  Windows Settings > System > Notifications: notifications from "Windows
+  PowerShell" must be allowed (the dashboard sends them through it) and "Do not
+  disturb" must be off.
+
+An alert is raised once and stays until its cause is gone; a value has to come
+back inside the limit by a little (0.3 °C, 1 % humidity, 2 dBm) before it ends,
+so a value sitting right at the limit does not alert again and again. "Recent"
+lists the last alerts and when they ended.
+
+Rooms without a board yet ("never seen") never alert. The settings are kept in
+`tools/data/alerts.json` on this PC. There are no alerts while the dashboard is
+not running; the NAS's own SensorBoard app has limits of its own for that.
 
 ### Firmware over WiFi
 
@@ -490,4 +527,5 @@ Settings at the top of `src/main.cpp`:
 | `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
 | `tools/nas.py` | Reads the history the NAS keeps, for the dashboard |
+| `tools/alerts.py` | The dashboard's alerts: limits, offline check, Windows notifications |
 | `tools/common.py` | Settings and the small MQTT client the tools share |

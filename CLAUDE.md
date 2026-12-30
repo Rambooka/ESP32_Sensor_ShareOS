@@ -46,9 +46,10 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
 | `tools/ota.py` | Command-line firmware update over WiFi; `update_room()` is also used by the dashboard |
-| `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, firmware updates |
+| `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, alerts, firmware updates |
 | `tools/common.py` | `load_settings()`, `load_nas()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
 | `tools/nas.py` | `NasHistory`: reads the NAS's stored history the way its SensorBoard app does |
+| `tools/alerts.py` | `Alerts`: limits per room, offline check, log, Windows notifications (`notify()`) |
 | `Dashboard.bat` | Double-click starter for the dashboard |
 | `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
@@ -277,7 +278,23 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   account `sensors` (2026-12-30).
 - The dashboard binds to 127.0.0.1 and has no sign-in. `POST /api/ota` starts a
   firmware update, so it only accepts requests with this page's `Origin` and
-  the `X-Sensorboard` header; keep that check.
+  the `X-Sensorboard` header; keep that check. The same check guards
+  `POST /api/alerts` (save settings) and `POST /api/alerts/test`.
+- Alerts (`tools/alerts.py`): `watch()` in `sensorboard.py` calls
+  `Alerts.check()` every 10 s with the rooms of `/api/state`. Settings in
+  `tools/data/alerts.json` (`limits["*"]` for all rooms, a room's entry
+  overrides single min/max values), log in the SQLite table `alerts`. Limits
+  exist for `temperature`, `humidity`, `rssi` (`LIMIT_KINDS`, each with a
+  margin the value must come back by before the alert ends). Offline:
+  status `offline`, or nothing heard for `offline_minutes`; a room that was
+  never seen does not alert. Active alerts ride along in `/api/state`
+  (`alerts`). Notifications are Windows toasts sent through PowerShell under
+  PowerShell's own app id, so Windows lists them as "Windows PowerShell"; the
+  texts go in by environment variable and are escaped there.
+- A test copy of the dashboard shares `tools/data` with the user's running one:
+  limits saved while testing land in the user's `alerts.json`, and alerts
+  raised there show real notifications on their screen. Put the settings back
+  when done.
 - Chart colours: a room's colour is its position in `platformio.ini` (slots 1-8
   of the palette in the page's CSS), never its rank among the visible lines.
 - To look at the dashboard, start `sensorboard` from `.claude/launch.json` in
@@ -370,6 +387,10 @@ uncommitted changes. Consequences:
   never run on a real board (LED pin and polarity, flashing, WiFi range are assumptions).
 - Updating over WiFi (OTA) works on both S3 boards (2026-12-30); not tried on
   the C3, 38-pin ESP32 or ESP8266.
+- Alerts: a limit alert was raised and ended with the real boards
+  (2026-12-31). The offline paths were tested with made-up rooms only, no
+  board was unplugged. Windows accepted a test notification; whether it was
+  shown on screen was not seen.
 - The update safety check has only run with matching boards. The refusal for
   another chip and the `--force` / second-confirm route for another sensor
   type were tested with the upload stubbed out, never against a real mismatch.
