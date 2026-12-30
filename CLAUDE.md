@@ -21,7 +21,8 @@ to wiring, settings, LED behaviour or the per-board steps.
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
 | `tools/ota.py` | Command-line firmware update over WiFi; `update_room()` is also used by the dashboard |
 | `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, firmware updates |
-| `tools/common.py` | `load_settings()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
+| `tools/common.py` | `load_settings()`, `load_nas()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
+| `tools/nas.py` | `NasHistory`: reads the NAS's stored history the way its SensorBoard app does |
 | `Dashboard.bat` | Double-click starter for the dashboard |
 | `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
@@ -214,7 +215,22 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   which may read `sensors/<room>/#`. There is no account that reads all rooms.
 - The dashboard records values itself into `tools/data/sensorboard.db` (not in
   git), at most one point per series per 30 s; retained messages are shown but
-  not recorded. It cannot read the NAS's history.
+  not recorded. The graphs use these recordings only as the fallback.
+- NAS history (`tools/nas.py`), used when `secrets.ini` has `[nas] user` and
+  `password` (optional `url`, `apps_url`): `POST http://<nas>/ubus`
+  `session login` + `shareos.me bind`, then `shareos.files app_grant
+  {app: "sensorboard"}` gives a grant (8 h); with it
+  `POST http://<nas>:8081/_shareos/cgi/sensors?g=<grant>` with `{"op": "list"}`
+  or `{"op": "data", "ids", "from", "to"}` (at most 16 ids per call). Answers:
+  up to 2 days every point `[t, value]` (`step` 0), up to 100 days hourly, else
+  daily `[t, mean, min, max]`. Needs the SensorBoard app installed on the NAS
+  and released to the account. The grant also opens that account's folders:
+  keep it in memory only. A refused sign-in must not be retried (the NAS locks
+  an account for 10 minutes after 5 wrong passwords).
+- **Not run against the real NAS yet** (no `[nas]` account in `secrets.ini`
+  when it was written, 2026-12-30): tested only against a stand-in that answers
+  in the formats read from the ShareOS source. Remove this line once it has
+  shown real history.
 - The dashboard binds to 127.0.0.1 and has no sign-in. `POST /api/ota` starts a
   firmware update, so it only accepts requests with this page's `Origin` and
   the `X-Sensorboard` header; keep that check.

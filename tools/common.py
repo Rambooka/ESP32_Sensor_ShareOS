@@ -44,6 +44,26 @@ def load_settings():
     return host, port, rooms
 
 
+def load_nas():
+    """The NAS account for reading the stored history, from secrets.ini [nas].
+
+    Returns {"url", "apps_url", "user", "password"}, or None when no account is given.
+    """
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(ROOT / "secrets.ini", encoding="utf-8")
+    user = cfg.get("nas", "user", fallback="").strip()
+    password = cfg.get("nas", "password", fallback="").strip()
+    if not user or not password:
+        return None
+    host = cfg.get("mqtt", "host", fallback="").strip()
+    return {
+        "url": cfg.get("nas", "url", fallback="").strip() or "http://" + host,
+        "apps_url": cfg.get("nas", "apps_url", fallback="").strip() or "http://%s:8081" % host,
+        "user": user,
+        "password": password,
+    }
+
+
 class MqttError(Exception):
     pass
 

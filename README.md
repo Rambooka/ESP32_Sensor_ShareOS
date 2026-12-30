@@ -217,9 +217,33 @@ of the one already running.
 - **Firmware**: update one room or all online rooms over WiFi, with the progress
   shown on the page.
 
-The graphs show only what this program recorded while it was running (kept in
-`tools/data/sensorboard.db`). They start empty and have gaps for the times it
-was off. The full history is on the NAS, in its SensorBoard app.
+**Where the graphs get their history.** Without further setup, the graphs show
+only what this program recorded while it was running (kept in
+`tools/data/sensorboard.db`): they start empty and have gaps for the times it
+was off. To show the full history the NAS keeps, give the dashboard a NAS
+account:
+
+1. On the NAS, install the **SensorBoard** app from the app store, if it is not
+   there yet. The dashboard reads the history the same way that app does.
+2. On the NAS, make an account for this (for example `sensors`, role "user",
+   with web access, no shared folders) and allow it to use SensorBoard.
+3. Add it to `secrets.ini`:
+
+   ```ini
+   [nas]
+   user = sensors
+   password = THE_ACCOUNT_PASSWORD
+   ```
+
+4. Start the dashboard again. The line above the graphs then says
+   "History from the NAS"; if the NAS cannot be read it says why, and the
+   graphs fall back to the PC's own recordings.
+
+A day shows every stored value, week and month show hourly means, a year daily
+means, as the NAS stores them. The dashboard signs in once and then keeps a
+permit from the NAS (good for 8 hours, renewed by itself) in memory only. If the
+NAS refuses the account, it does not try again until restarted, because the NAS
+locks an account for 10 minutes after 5 wrong passwords.
 
 The page is served to this PC only and has no sign-in.
 
@@ -381,4 +405,5 @@ Settings at the top of `src/main.cpp`:
 | `src/main.cpp` | The firmware |
 | `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
+| `tools/nas.py` | Reads the history the NAS keeps, for the dashboard |
 | `tools/common.py` | Settings and the small MQTT client the tools share |

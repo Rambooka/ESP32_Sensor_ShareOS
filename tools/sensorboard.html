@@ -391,8 +391,13 @@ function drawCharts() {
     const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b);
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
   });
-  $("note").textContent = names.length ? ""
-    : "No recorded values in this period. This tool records only while it is running; the NAS keeps the full history.";
+  // where the graphs come from, and why when it is not the NAS
+  const own = "what this PC recorded while the dashboard was running";
+  let note;
+  if (history.source === "nas") note = "History from the NAS." + (names.length ? "" : " It has no values for this period.");
+  else if (history.nas === "none") note = `History: only ${own}. For the full history of the NAS, add a NAS account under [nas] in secrets.ini.`;
+  else note = `The history of the NAS cannot be read: ${history.nas}. Showing ${own}.`;
+  $("note").textContent = note;
   for (const n of names) drawChart(n, history.series[n]);
 }
 
