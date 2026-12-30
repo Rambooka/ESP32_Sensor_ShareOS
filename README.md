@@ -146,7 +146,7 @@ Everything else is free.
    WiFi connected, IP 192.168.1.x
    MQTT connected to 192.168.1.199:1883
    RH=60.8 %  T=24.6 C
-     -> published to MQTT (WiFi -58 dBm)
+     -> published RH=60.80 %  T=24.60 C (mean of 1, WiFi -58 dBm)
    ```
 
 7. **Check it on the NAS.** On Services > MQTT the device shows "connected" and
@@ -400,14 +400,17 @@ letter.
 
 ## What a board sends
 
-Readings are taken every 2 seconds and printed on serial. Every 30 seconds the
-latest one is published as plain retained numbers:
+The sensor is read every 2 seconds (an AHT20+BMP280 every second) and each
+reading is printed on serial. What is published every 30 seconds is the **mean
+of the last 30 seconds of readings**, not a single reading, so the graphs are
+smooth: 15 readings with an AM2302, DHT22 or DHT11, 30 with an AHT20+BMP280.
+The WiFi signal is averaged the same way. Published as plain retained numbers:
 
 | Topic | Example |
 | --- | --- |
-| `sensors/<room>/temperature` | `24.6` (°C) |
-| `sensors/<room>/humidity` | `60.8` (% RH) |
-| `sensors/<room>/pressure` | `1013.2` (hPa, AHT20+BMP280 only) |
+| `sensors/<room>/temperature` | `24.63` (°C) |
+| `sensors/<room>/humidity` | `60.81` (% RH) |
+| `sensors/<room>/pressure` | `1013.25` (hPa, AHT20+BMP280 only) |
 | `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
 | `sensors/<room>/ip` | the board's IP address (text; the NAS does not store it) |
 | `sensors/<room>/version` | the firmware version, for example `v1.0.0` (text as well) |
@@ -416,6 +419,16 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
+
+- The DHT sensors cannot be read faster than every 2 seconds: asked sooner,
+  they hand back the previous value.
+- The published values have two decimals because a mean moves in smaller steps
+  than the sensor's 0.1. The sensor is not more accurate for it (an AM2302 is
+  good to about ±0.5 °C and ±2-5 % RH).
+- Right after a start the first values go out at once, as the mean of what has
+  been read so far, and the mean fills up over the next 30 seconds.
+- A read the sensor did not answer is left out of the mean. If the sensor stays
+  silent for 30 seconds, nothing is published until it answers again.
 
 `rssi` is how strongly the board receives the WiFi: closer to 0 is stronger.
 Around -50 is excellent, -70 is fine, and below about -80 the connection gets

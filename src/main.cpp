@@ -18,10 +18,13 @@
 // built (pio run -e lounge-room -t upload). scripts/room_config.py turns it and the
 // credentials in secrets.ini into the defines DEVICE_NAME, WIFI_*, MQTT_*.
 //
+// What is published is the mean of the last 30 s of readings, not single
+// readings, so the graphs are smooth.
+//
 // MQTT topics (plain numbers, retained), as the ShareOS sensor history expects:
-//   sensors/<room>/temperature   e.g. 24.6
-//   sensors/<room>/humidity      e.g. 60.8
-//   sensors/<room>/pressure      e.g. 1013.2 (hPa, AHT20+BMP280 only)
+//   sensors/<room>/temperature   e.g. 24.63
+//   sensors/<room>/humidity      e.g. 60.81
+//   sensors/<room>/pressure      e.g. 1013.25 (hPa, AHT20+BMP280 only)
 //   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
 //   sensors/<room>/ip            the board's IP address (text; the NAS ignores it)
 //   sensors/<room>/version       the firmware version, e.g. v1.0.0 (text as well)
@@ -61,7 +64,15 @@
 #define DHT_PIN 4                 // AM2302 / DHT11 data: GPIO 4 (NodeMCU: pin D2)
 #define I2C_SDA_PIN 4             // AHT20+BMP280 SDA: GPIO 4 (NodeMCU: pin D2)
 #define I2C_SCL_PIN 5             // AHT20+BMP280 SCL: GPIO 5 (NodeMCU: pin D1)
-#define READ_INTERVAL_MS 2000     // the sensors can't be read faster than every 2 s
+// How often the sensor is read. The DHT family (AM2302, DHT22, DHT11) gives a
+// new value every 2 s at most: asked sooner, the library hands back the old one.
+#ifdef SENSOR_AHT20_BMP280
+#define READ_INTERVAL_MS 1000
+#else
+#define READ_INTERVAL_MS 2000
+#endif
+#define AVERAGE_MS 30000          // published values are the mean of this much time
+#define AVERAGE_SLOTS (AVERAGE_MS / READ_INTERVAL_MS)   // readings in the mean: 30, or 15 for a DHT
 #define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
 
@@ -93,7 +104,7 @@ static uint32_t lastPublish = 0;
 static uint32_t lastMqttTry = 0;
 static bool wifiWasUp = false;
 static bool otaStarted = false;
-static bool published = false;   // nothing sent yet: send the first reading at once
+static bool published = false;   // nothing sent yet: send the first values at once
 
 // Print a line on serial. Boards with a native USB port (S3, C3) get it there
 // and on the UART pins; the classic ESP32 and the ESP8266 have only the UART.
@@ -180,6 +191,49 @@ static bool sensorRead(float &rh, float &degC, float &hPa)
 }
 
 #endif
+
+// ---- rolling mean of the last AVERAGE_MS ----
+//
+// One slot per read, used in a circle. A read that failed puts NAN in its
+// slot, so a sensor that stops answering drops out of the mean within 30 s
+// and nothing is published for it any more.
+
+static float meanRh[AVERAGE_SLOTS];
+static float meanDegC[AVERAGE_SLOTS];
+static float meanHpa[AVERAGE_SLOTS];
+static float meanRssi[AVERAGE_SLOTS];
+static uint8_t meanNext = 0;
+
+static void meanClear()
+{
+  for (uint8_t i = 0; i < AVERAGE_SLOTS; i++) {
+    meanRh[i] = meanDegC[i] = meanHpa[i] = meanRssi[i] = NAN;
+  }
+}
+
+static void meanAdd(float rh, float degC, float hPa, float rssi)
+{
+  meanRh[meanNext] = rh;
+  meanDegC[meanNext] = degC;
+  meanHpa[meanNext] = hPa;
+  meanRssi[meanNext] = rssi;
+  meanNext = (meanNext + 1) % AVERAGE_SLOTS;
+}
+
+// Mean of the slots that hold a value; NAN if none does. count gets how many.
+static float meanOf(const float *slots, uint8_t *count = nullptr)
+{
+  float sum = 0;
+  uint8_t n = 0;
+  for (uint8_t i = 0; i < AVERAGE_SLOTS; i++) {
+    if (!isnan(slots[i])) {
+      sum += slots[i];
+      n++;
+    }
+  }
+  if (count) *count = n;
+  return n ? sum / n : NAN;
+}
 
 // ---- status LED ----
 
@@ -296,24 +350,43 @@ static void serviceNetwork()
   }
 }
 
-static void publishReading(float rh, float degC, float hPa)
+// Publishes the means of the last 30 s; false if nothing was sent. Two
+// decimals: a mean moves in smaller steps than the sensor's 0.1, and the steps
+// would show in the graphs.
+static bool publishMeans()
 {
+  uint8_t count;
+  float rh = meanOf(meanRh, &count);
+  float degC = meanOf(meanDegC);
+  float hPa = meanOf(meanHpa);
+  float rssi = meanOf(meanRssi);
+  if (count == 0) return false;   // the sensor has not answered for 30 s: nothing to send
+
   char value[16];
-  snprintf(value, sizeof(value), "%.1f", degC);
+  snprintf(value, sizeof(value), "%.2f", degC);
   bool ok = mqtt.publish(MQTT_TOPIC_PREFIX "/temperature", value, true);
-  snprintf(value, sizeof(value), "%.1f", rh);
+  snprintf(value, sizeof(value), "%.2f", rh);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
   if (!isnan(hPa)) {
-    snprintf(value, sizeof(value), "%.1f", hPa);
+    snprintf(value, sizeof(value), "%.2f", hPa);
     ok = mqtt.publish(MQTT_TOPIC_PREFIX "/pressure", value, true) && ok;
   }
   // WiFi signal of this board: closer to 0 is stronger, below about -80 is weak
-  int rssi = WiFi.RSSI();
-  snprintf(value, sizeof(value), "%d", rssi);
+  int dBm = isnan(rssi) ? WiFi.RSSI() : (int)lroundf(rssi);
+  snprintf(value, sizeof(value), "%d", dBm);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/rssi", value, true) && ok;
-  if (ok) outf("  -> published to MQTT (WiFi %d dBm)", rssi);
-  else out("  -> MQTT publish failed");
-  if (ok) flashLed(false, false, true, LED_FLASH_MS);   // blue
+
+  if (!ok) {
+    out("  -> MQTT publish failed");
+    return false;
+  }
+  if (isnan(hPa)) {
+    outf("  -> published RH=%.2f %%  T=%.2f C (mean of %d, WiFi %d dBm)", rh, degC, count, dBm);
+  } else {
+    outf("  -> published RH=%.2f %%  T=%.2f C  P=%.2f hPa (mean of %d, WiFi %d dBm)", rh, degC, hPa, count, dBm);
+  }
+  flashLed(false, false, true, LED_FLASH_MS);   // blue
+  return true;
 }
 
 void setup()
@@ -326,6 +399,7 @@ void setup()
   Serial.begin(115200);     // UART0 (USB-serial chip)
 #endif
   sensorBegin();
+  meanClear();
 #ifdef PLAIN_LED_PIN
   pinMode(PLAIN_LED_PIN, OUTPUT);
 #endif
@@ -354,19 +428,25 @@ void loop()
   }
   lastRead = now;
 
+  // WiFi signal goes into the mean as well; it jumps about from read to read
+  float rssi = WiFi.status() == WL_CONNECTED ? (float)WiFi.RSSI() : NAN;
   float rh, degC, hPa;
-  if (!sensorRead(rh, degC, hPa)) {
+  if (sensorRead(rh, degC, hPa)) {
+    meanAdd(rh, degC, hPa, rssi);
+    if (isnan(hPa)) outf("RH=%.1f %%  T=%.1f C", rh, degC);
+    else outf("RH=%.1f %%  T=%.1f C  P=%.1f hPa", rh, degC, hPa);
+  } else {
+    meanAdd(NAN, NAN, NAN, rssi);
     out("ERROR: no response from " SENSOR_NAME " on " SENSOR_WHERE);
     // magenta; on a plain LED a longer flash, to tell it from a publish
     flashLed(true, false, true, LED_FLASH_MS * 5);
-    return;
   }
-  if (isnan(hPa)) outf("RH=%.1f %%  T=%.1f C", rh, degC);
-  else outf("RH=%.1f %%  T=%.1f C  P=%.1f hPa", rh, degC, hPa);
 
+  // the first publish comes right after connecting, with what there is so far
   if (mqtt.connected() && (!published || now - lastPublish >= PUBLISH_INTERVAL_MS)) {
-    published = true;
-    lastPublish = now;
-    publishReading(rh, degC, hPa);
+    if (publishMeans()) {
+      published = true;
+      lastPublish = now;
+    }
   }
 }

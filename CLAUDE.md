@@ -171,13 +171,21 @@ the file back and check `git status` shows it unchanged.
 - DHT sensor data on **GPIO 4** on every board (`DHT_PIN`); on the NodeMCU that pin
   is marked `D2`. Sensor power from 3V3,
   never 5V: the data line would sit at 5 V.
-- Reads every 2 s (`READ_INTERVAL_MS`) and prints `RH=60.8 %  T=24.6 C`.
-- Publishes every 30 s (`PUBLISH_INTERVAL_MS`). 30 s is the finest interval the
-  NAS stores, so publishing faster gains nothing.
+- Reads every 2 s with a DHT-family sensor, every 1 s with the AHT20+BMP280
+  (`READ_INTERVAL_MS`), and prints each reading: `RH=60.8 %  T=24.6 C`. The
+  user asked for 1 s sampling; a DHT gives a new value every 2 s at most (the
+  Adafruit library returns its cached value sooner), so 2 s is the limit there.
+- Publishes every 30 s (`PUBLISH_INTERVAL_MS`) the **mean of the last 30 s**
+  (`AVERAGE_MS`; `meanAdd()` / `meanOf()`, one slot per read, 15 or 30 slots),
+  with two decimals; rssi is averaged too. Prints
+  `-> published RH=60.81 %  T=24.63 C (mean of 15, WiFi -58 dBm)`. 30 s is the
+  finest interval the NAS stores, so publishing faster gains nothing.
 - The loop never blocks for long: WiFi reconnects by itself, MQTT is retried
   every 5 s with a 3 s socket timeout. Keep new code non-blocking.
-- A failed sensor read is skipped, not published. One failed read right when
-  WiFi/MQTT connects is normal.
+- A failed sensor read puts `NAN` in its slot and is left out of the mean; with
+  no valid reading in 30 s nothing is published. One failed read right when
+  WiFi/MQTT connects is normal. The first publish after connecting uses what
+  has been read so far.
 - Serial: with `ARDUINO_USB_CDC_ON_BOOT=1` (S3, C3) `Serial` is native USB and
   `Serial0` is the UART, and every line goes to both. On the classic ESP32
   and the ESP8266 there is only `Serial` (UART). Guard any `Serial0` use with
@@ -198,10 +206,10 @@ Plain numbers, retained, QoS 0:
 
 | Topic | Payload |
 | --- | --- |
-| `sensors/<room>/temperature` | `24.6` (°C) |
-| `sensors/<room>/humidity` | `60.8` (% RH) |
-| `sensors/<room>/pressure` | `1013.2` (hPa), only with `aht20_bmp280` |
-| `sensors/<room>/rssi` | `-58` (WiFi signal, dBm) |
+| `sensors/<room>/temperature` | `24.63` (°C), mean of 30 s |
+| `sensors/<room>/humidity` | `60.81` (% RH), mean of 30 s |
+| `sensors/<room>/pressure` | `1013.25` (hPa), mean of 30 s, only with `aht20_bmp280` |
+| `sensors/<room>/rssi` | `-58` (WiFi signal, dBm), mean of 30 s, whole number |
 | `sensors/<room>/ip` | the board's IP address, published on connect; text, so the NAS ignores it |
 | `sensors/<room>/version` | `FW_VERSION`, published on connect; text. Must never look like a plain number, or the NAS stores it as a value |
 | `sensors/<room>/board` | `CHIP_NAME` (`ESP32-S3`, `ESP32-C3`, `ESP32`, `ESP8266`), on connect; text |
