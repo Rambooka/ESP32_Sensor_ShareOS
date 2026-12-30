@@ -18,7 +18,7 @@
 //   sensors/<room>/humidity      e.g. 60.8
 //   sensors/<room>/status        online / offline
 //
-// Onboard LED, RGB on the S3 dev kit / single blue LED on the C3 SuperMini:
+// Onboard LED, RGB on the S3 dev kit / single blue LED on the other boards:
 //   red, blinking slowly      / slow blink     no WiFi
 //   yellow, blinking quickly  / fast blink     WiFi up, MQTT broker not connected
 //   green, steady and dim     / dark           connected
@@ -42,6 +42,9 @@
 #if CONFIG_IDF_TARGET_ESP32C3
 #define PLAIN_LED_PIN 8           // C3 SuperMini: one blue LED, lit when the pin is low
 #define PLAIN_LED_ON LOW
+#elif CONFIG_IDF_TARGET_ESP32
+#define PLAIN_LED_PIN 2           // 38-pin ESP32 board: one blue LED, lit when the pin is high
+#define PLAIN_LED_ON HIGH
 #else
 #define RGB_LED_PIN 48            // S3 dev kit: WS2812; some board versions use 38
 #endif
@@ -58,11 +61,14 @@ static uint32_t lastMqttTry = 0;
 static bool wifiWasUp = false;
 static bool published = false;   // nothing sent yet: send the first reading at once
 
-// Print the same line on the native USB port and on the UART port.
+// Print a line on serial. Boards with a native USB port (S3, C3) get it there
+// and on the UART pins; the classic ESP32 has only the UART.
 static void out(const char *line)
 {
   Serial.println(line);
+#if ARDUINO_USB_CDC_ON_BOOT
   Serial0.println(line);
+#endif
 }
 
 static void outf(const char *fmt, ...)
@@ -174,9 +180,13 @@ static void publishReading(float rh, float degC)
 
 void setup()
 {
+#if ARDUINO_USB_CDC_ON_BOOT
   Serial.begin(115200);     // native USB CDC
   Serial.setTxTimeoutMs(0); // don't stall when nothing is listening on USB
   Serial0.begin(115200);    // UART0 (USB-serial chip)
+#else
+  Serial.begin(115200);     // UART0 (USB-serial chip)
+#endif
   dht.begin();
 #ifdef PLAIN_LED_PIN
   pinMode(PLAIN_LED_PIN, OUTPUT);

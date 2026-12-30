@@ -1,8 +1,8 @@
 # ESP32 room sensors for ShareOS
 
 Temperature and humidity sensors for several rooms, built from one code base.
-Each board is an ESP32-S3 dev kit or an ESP32-C3 SuperMini, with an AM2302
-(DHT22) or DHT11 sensor. It joins WiFi
+Each board is an ESP32-S3 dev kit, an ESP32-C3 SuperMini or a classic 38-pin
+ESP32, with an AM2302 (DHT22) or DHT11 sensor. It joins WiFi
 and publishes its readings over MQTT to the Mosquitto broker on a
 [ShareOS](https://github.com/UniqueDroid/ShareOS) NAS, which keeps the history.
 
@@ -22,7 +22,7 @@ The build target is also the device name on the NAS and the MQTT topic name.
 ## Hardware
 
 - ESP32-S3-N16R8 dev kit (DevKitC-1 style, two USB-C sockets marked COM and USB),
-  or an ESP32-C3 SuperMini (see [Board type](#board-type))
+  an ESP32-C3 SuperMini or a classic 38-pin ESP32 (see [Board type](#board-type))
 - AM2302 / DHT22 sensor, or a DHT11 module (see [Sensor type](#sensor-type))
 
 ### Sensor wiring
@@ -144,28 +144,37 @@ cut or a WiFi dropout.
 ## Board type
 
 Every room is built for the ESP32-S3 dev kit unless told otherwise. For a room
-on an ESP32-C3 SuperMini (for example Jaycar XC5100), add an `extends` line
-below that room in `platformio.ini`:
+on another board, add an `extends` line below that room in `platformio.ini`:
 
 ```ini
 [env:spare-bedroom]
 extends = c3_supermini
 ```
 
-Both lines can be combined with `custom_sensor` for a room.
+| `extends` | Board |
+| --- | --- |
+| none (default) | ESP32-S3-N16R8 dev kit |
+| `c3_supermini` | ESP32-C3 SuperMini (for example Jaycar XC5100) |
+| `esp32_38pin` | Classic ESP32 dev board, 38 pin, ESP-WROOM-32 (for example Surplustronics MOD0840) |
 
-Differences on the C3 SuperMini:
+It can be combined with `custom_sensor` for a room.
 
-| | ESP32-S3 dev kit | ESP32-C3 SuperMini |
-| --- | --- | --- |
-| Sensor data pin | GPIO 4 | GPIO 4 (next to the `3.3` pin) |
-| Sensor power | 3V3 and GND | `3.3` and `G` |
-| USB sockets | COM and USB | one, used for flashing and serial |
-| Status LED | RGB, GPIO 48 | single blue LED, GPIO 8 |
-| Pins to avoid for the sensor | see the table above | 2, 8, 9 (strapping), 18, 19 (USB), 20, 21 (serial) |
+How the boards differ:
 
-If flashing a C3 SuperMini fails to connect, hold its `BOOT` button while
-plugging in the USB cable, flash, then press `RST`.
+| | ESP32-S3 dev kit | ESP32-C3 SuperMini | ESP32 38 pin |
+| --- | --- | --- | --- |
+| Sensor data pin | GPIO 4 | GPIO 4 (next to `3.3`) | GPIO 4 |
+| Sensor power | 3V3 and GND | `3.3` and `G` | 3V3 and GND |
+| USB | USB-C, sockets COM and USB | one USB-C | one micro USB (CP2102) |
+| Status LED | RGB, GPIO 48 | single blue LED, GPIO 8 | single blue LED, GPIO 2 |
+| Pins to avoid for the sensor | see the table above | 2, 8, 9, 18–21 | 0, 2, 5, 12, 15 (strapping), 1, 3 (serial), 6–11 (flash), 34–39 (input only) |
+
+- If flashing a C3 SuperMini fails to connect, hold its `BOOT` button while
+  plugging in the USB cable, flash, then press `RST`.
+- If flashing a 38-pin ESP32 stops at `Connecting....`, hold its `IO0` (boot)
+  button until the upload starts. If Windows shows no COM port for it, install
+  the CP210x driver.
+- The 38-pin ESP32 has its pin labels on the underside only.
 
 ## Sensor type
 
@@ -221,8 +230,8 @@ The onboard RGB LED shows what the board is doing:
 | Blue flash | A reading was just published (every 30 seconds) |
 | Magenta flash | The sensor did not answer |
 
-The ESP32-C3 SuperMini has one blue LED and no colours, so it shows the same
-states as patterns:
+The ESP32-C3 SuperMini and the 38-pin ESP32 have one blue LED and no colours,
+so they show the same states as patterns:
 
 | LED | Meaning |
 | --- | --- |
@@ -235,7 +244,7 @@ states as patterns:
 Settings at the top of `src/main.cpp`:
 
 - `LED_BRIGHTNESS` (0–255) sets how bright the status colours are on the RGB
-  LED. `0` switches the LED off altogether on either board, which may suit a
+  LED. `0` switches the LED off altogether on any board, which may suit a
   bedroom.
 - `RGB_LED_PIN` is 48 on most of these boards. If the LED stays dark, try 38.
   Some boards also have an open solder jumper marked `RGB` next to the LED that
