@@ -17,7 +17,7 @@ import sys
 import time
 from pathlib import Path
 
-from common import ROOT, MiniMqtt, MqttError, SettingsError, load_settings, read_room
+from common import ROOT, MiniMqtt, MqttError, SettingsError, firmware_version, load_settings, read_room
 
 
 def find_pio():
@@ -43,7 +43,8 @@ def room_state(host, port, room, password):
 
 
 def show_list(host, port, rooms):
-    print("%-18s %-9s %-16s %-9s %s" % ("ROOM", "STATUS", "IP", "WIFI", "LAST VALUES"))
+    print("This PC builds firmware %s" % firmware_version())
+    print("%-18s %-9s %-16s %-9s %-18s %s" % ("ROOM", "STATUS", "IP", "WIFI", "FIRMWARE", "LAST VALUES"))
     for room, password in rooms.items():
         v, error = room_state(host, port, room, password)
         if error:
@@ -51,7 +52,8 @@ def show_list(host, port, rooms):
             continue
         last = "  ".join("%s=%s" % (k, v[k]) for k in ("temperature", "humidity", "pressure") if k in v)
         rssi = v["rssi"] + " dBm" if "rssi" in v else "-"
-        print("%-18s %-9s %-16s %-9s %s" % (room, v.get("status", "never seen"), v.get("ip", "-"), rssi, last))
+        print("%-18s %-9s %-16s %-9s %-18s %s" % (room, v.get("status", "never seen"), v.get("ip", "-"), rssi,
+                                                  v.get("version", "-"), last))
 
 
 def wait_online(host, port, room, password, seconds=90):

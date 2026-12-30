@@ -186,6 +186,30 @@ reports back online.
 - An upload sometimes fails on the first try; the tool tries a second time by
   itself.
 
+### Firmware versions
+
+Every firmware carries a version, taken from git when it is built. A board
+prints it on serial at start and publishes it; the dashboard and
+`python tools/ota.py --list` show it next to the version this PC would build.
+
+| Version | Meaning |
+| --- | --- |
+| `v1.0.0` | built from the commit with the git tag `v1.0.0` |
+| `v1.0.0-2-g1a2b3c4` | two firmware changes after that tag, at commit `1a2b3c4` |
+| ends in `+` | built with firmware changes that were not committed |
+| `not reported` | a board with firmware from before versions existed |
+
+Only changes to the firmware itself count (`src/`, `scripts/`,
+`platformio.ini`); changing the README or the tools leaves the version alone.
+To name a new version, tag the commit and push the tag:
+
+```
+git tag v1.1.0
+git push origin v1.1.0
+```
+
+Then update the boards, so they report the new name.
+
 Without the tool, PlatformIO does the same when given the board's IP address in
 place of a COM port:
 `pio run -e lounge-room -t upload --upload-port 192.168.1.95`.
@@ -214,8 +238,9 @@ of the one already running.
   hide or show its line. With one room shown, the band is lowest to highest.
 - **Table** under each graph on request: lowest, mean, highest and latest.
 - **CSV** downloads the recorded values of the period shown.
-- **Firmware**: update one room or all online rooms over WiFi, with the progress
-  shown on the page.
+- **Firmware**: each board's firmware version, whether it is the one this PC
+  would send ("current" or "update available"), and buttons to update one room
+  or all online rooms over WiFi, with the progress shown on the page.
 
 **Where the graphs get their history.** Without further setup, the graphs show
 only what this program recorded while it was running (kept in
@@ -223,10 +248,10 @@ only what this program recorded while it was running (kept in
 was off. To show the full history the NAS keeps, give the dashboard a NAS
 account:
 
-1. On the NAS, install the **SensorBoard** app from the app store, if it is not
+1. On the NAS, install the **SensorBoard** app (Apps > Store), if it is not
    there yet. The dashboard reads the history the same way that app does.
-2. On the NAS, make an account for this (for example `sensors`, role "user",
-   with web access, no shared folders) and allow it to use SensorBoard.
+2. On the NAS, create a user for the dashboard; see
+   [Creating the user in ShareOS](#creating-the-user-in-shareos) below.
 3. Add it to `secrets.ini`:
 
    ```ini
@@ -238,6 +263,38 @@ account:
 4. Start the dashboard again. The line above the graphs then says
    "History from the NAS"; if the NAS cannot be read it says why, and the
    graphs fall back to the PC's own recordings.
+
+#### Creating the user in ShareOS
+
+Sign in to the NAS web interface as an administrator.
+
+1. Go to **Shares > User** and click **New user**.
+2. Fill in the form:
+
+   | Field | Value |
+   | --- | --- |
+   | User name | `sensors` (lower-case letters, digits and `_`) |
+   | Full name | anything, for example `MQTT Sensors` |
+   | Role | User |
+   | Personal folder | none |
+   | Storage limit | 0 |
+   | Password, Repeat | a password of its own; it goes into `secrets.ini` |
+   | May log in to the web interface | **on** |
+   | Files: personal folder and shares | **on** |
+   | May create own cloud sync jobs | off |
+   | Groups | none |
+
+3. Click **Create**.
+4. Go to **Apps > Installed**, click **User** on the SensorBoard app and either
+   leave "All users with web access" on or pick the `sensors` user. **Save**.
+
+Both switches matter. Without "May log in to the web interface" the NAS
+refuses the sign-in. Without "Files" the sign-in works but the NAS refuses the
+history, and the dashboard reports "the NAS sensors service answered HTTP 403".
+
+"Files" lets the account see shares it has rights to. Give this account no
+rights to any share, and no groups that have some, so it can read the sensor
+values and nothing else.
 
 A day shows every stored value, week and month show hourly means, a year daily
 means, as the NAS stores them. The dashboard signs in once and then keeps a
@@ -342,6 +399,7 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/pressure` | `1013.2` (hPa, AHT20+BMP280 only) |
 | `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
 | `sensors/<room>/ip` | the board's IP address (text; the NAS does not store it) |
+| `sensors/<room>/version` | the firmware version, for example `v1.0.0` (text as well) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.

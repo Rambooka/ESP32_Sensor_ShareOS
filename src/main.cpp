@@ -24,6 +24,7 @@
 //   sensors/<room>/pressure      e.g. 1013.2 (hPa, AHT20+BMP280 only)
 //   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
 //   sensors/<room>/ip            the board's IP address (text; the NAS ignores it)
+//   sensors/<room>/version       the firmware version, e.g. v1.0.0 (text as well)
 //
 // New firmware can be sent over WiFi (pio run -e <room> -t upload --upload-port
 // <IP address>); the password for it is the room's MQTT password.
@@ -279,6 +280,7 @@ static void serviceNetwork()
     mqtt.publish(MQTT_TOPIC_PREFIX "/status", "online", true);
     // where to send a firmware update to (tools/ota.py reads this)
     mqtt.publish(MQTT_TOPIC_PREFIX "/ip", WiFi.localIP().toString().c_str(), true);
+    mqtt.publish(MQTT_TOPIC_PREFIX "/version", FW_VERSION, true);
     outf("MQTT connected to %s:%d", MQTT_HOST, MQTT_PORT);
   } else {
     // -2: broker not reachable, 4: bad user/password, 5: not authorized
@@ -329,7 +331,7 @@ void setup()
   mqtt.setSocketTimeout(3);
 
   delay(2000);              // sensor needs time to settle after power-up
-  outf(SENSOR_NAME " sensor \"%s\" ready, joining WiFi \"%s\"", DEVICE_NAME, WIFI_SSID);
+  outf(SENSOR_NAME " sensor \"%s\" firmware %s ready, joining WiFi \"%s\"", DEVICE_NAME, FW_VERSION, WIFI_SSID);
 }
 
 void loop()

@@ -82,6 +82,8 @@ button:disabled { opacity: .45; cursor: default; }
 #ota-log { margin: 12px 0 0; padding: 10px 12px; background: var(--page); border: 1px solid var(--border);
   border-radius: 8px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; max-height: 260px; overflow: auto;
   white-space: pre-wrap; }
+.fw-old, .fw-ok { color: var(--text-2); font-size: 12px; }
+.fw-old { font-weight: 600; color: var(--text); }
 .result { font-weight: 600; }
 .result.ok { color: var(--good); }
 .result.bad { color: var(--serious); }
@@ -102,7 +104,7 @@ button:disabled { opacity: .45; cursor: default; }
   <section id="charts"></section>
   <section class="panel" id="firmware">
     <div class="chart-head">
-      <h2>Firmware <span class="unit">update over WiFi</span></h2>
+      <h2>Firmware <span class="unit">update over WiFi · <span id="fw-pc"></span></span></h2>
       <button id="ota-all">Update all online</button>
     </div>
     <table id="ota-rooms"></table>
@@ -411,7 +413,8 @@ function drawFirmware() {
   const table = $("ota-rooms");
   table.replaceChildren();
   const hr = el("tr");
-  for (const c of ["Room", "Status", "IP address", "WiFi signal", ""]) hr.append(el("th", {}, c));
+  for (const c of ["Room", "Status", "IP address", "WiFi signal", "Firmware", ""]) hr.append(el("th", {}, c));
+  $("fw-pc").textContent = `this PC builds ${lastState.firmware}`;
   table.append(hr);
   let ready = 0;
   for (const r of lastState.rooms) {
@@ -422,6 +425,11 @@ function drawFirmware() {
     const tr = el("tr");
     tr.append(el("td", {}, r.name), el("td", {}, r.link !== "ok" ? r.link : r.status || "never seen"),
       el("td", {}, r.ip || "–"), el("td", {}, r.values.rssi ? `${fmt(r.values.rssi[0], 0)} dBm` : "–"));
+    // the board's version, and in words whether it is what this PC would send
+    const fw = el("td", {}, r.version || (r.status ? "not reported" : "–"));
+    if (r.status && r.version !== lastState.firmware) fw.append(el("span", { class: "fw-old" }, "  update available"));
+    else if (r.version) fw.append(el("span", { class: "fw-ok" }, "  current"));
+    tr.append(fw);
     const td = el("td");
     const res = otaState.results[r.name];
     if (res != null) td.append(el("span", { class: "result " + (res ? "ok" : "bad") }, res ? "✓ updated  " : "✗ not updated  "));

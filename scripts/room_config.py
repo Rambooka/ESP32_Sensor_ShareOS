@@ -1,7 +1,7 @@
 # Runs before every build: takes the room being built (the PlatformIO
 # environment name) and hands its settings to the firmware as defines: the
-# credentials from secrets.ini and the sensor type from platformio.ini
-# (custom_sensor). Each board therefore only carries its own MQTT password.
+# credentials from secrets.ini, the sensor type from platformio.ini
+# (custom_sensor) and the firmware version from git. Each board therefore only carries its own MQTT password.
 import configparser
 import os
 import re
@@ -11,6 +11,11 @@ Import("env")  # noqa: F821 - provided by PlatformIO
 
 room = env["PIOENV"]
 path = os.path.join(env.subst("$PROJECT_DIR"), "secrets.ini")
+
+# the version the firmware reports: worked out by the tools' own function, so
+# the dashboard can compare a board with what this PC would build
+sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "tools"))
+from common import firmware_version  # noqa: E402
 
 
 def fail(message):
@@ -72,6 +77,7 @@ env.Append(
         sensor_define,
         ("SENSOR_NAME", env.StringifyMacro(sensor_name)),
         ("DEVICE_NAME", env.StringifyMacro(room)),
+        ("FW_VERSION", env.StringifyMacro(firmware_version(env.subst("$PROJECT_DIR")))),
         ("WIFI_SSID", env.StringifyMacro(get("wifi", "ssid"))),
         ("WIFI_PASSWORD", env.StringifyMacro(get("wifi", "password"))),
         ("MQTT_HOST", env.StringifyMacro(get("mqtt", "host"))),

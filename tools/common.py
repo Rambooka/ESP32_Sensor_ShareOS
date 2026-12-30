@@ -7,6 +7,7 @@ import re
 import select
 import socket
 import struct
+import subprocess
 import time
 import uuid
 from pathlib import Path
@@ -62,6 +63,38 @@ def load_nas():
         "user": user,
         "password": password,
     }
+
+
+# what goes into a firmware: a change anywhere else leaves the version alone
+FIRMWARE_PATHS = ["src", "scripts", "platformio.ini"]
+
+
+def firmware_version(root=ROOT):
+    """The version a firmware built now carries, from git.
+
+    "v1.0.0" when the last commit that changed the firmware has that tag,
+    "v1.0.0-2-g1a2b3c4" two firmware commits later, and a "+" at the end when
+    firmware files have changes that are not committed. "dev" without git.
+    The build script (scripts/room_config.py) and the tools both use this, so
+    a board's version can be compared with what this PC would build.
+    """
+    def git(*args):
+        r = subprocess.run(["git", "-C", str(root)] + list(args), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=20)
+        if r.returncode != 0:
+            raise OSError(r.stderr.strip())
+        return r.stdout.strip()
+
+    try:
+        commit = git("log", "-1", "--format=%H", "--", *FIRMWARE_PATHS)
+        if not commit:
+            return "dev"
+        version = git("describe", "--tags", "--match", "v[0-9]*", "--always", "--abbrev=7", commit)
+        if git("status", "--porcelain", "--", *FIRMWARE_PATHS):
+            version += "+"
+        return version
+    except (OSError, subprocess.SubprocessError):
+        return "dev"
 
 
 class MqttError(Exception):

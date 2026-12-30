@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import ota
-from common import MiniMqtt, MqttError, SettingsError, load_nas, load_settings
+from common import MiniMqtt, MqttError, SettingsError, firmware_version, load_nas, load_settings
 from nas import NasHistory
 
 HERE = Path(__file__).resolve().parent
@@ -59,7 +59,8 @@ class Store:
         self.db.commit()
         self.rooms = list(rooms)
         self.latest = {r: {} for r in rooms}      # room -> name -> [value, time]
-        self.info = {r: {"status": None, "ip": None, "link": "connecting"} for r in rooms}
+        self.info = {r: {"status": None, "ip": None, "version": None, "link": "connecting"} for r in rooms}
+        self.built = (0, "dev")                    # (when asked, the version this PC would build)
         self.stored = {}                           # (room, name) -> time of the last stored point
 
     def link(self, room, text):
@@ -69,7 +70,7 @@ class Store:
     def message(self, room, name, payload, retained):
         now = int(time.time())
         with self.lock:
-            if name in ("status", "ip"):
+            if name in ("status", "ip", "version"):
                 self.info[room][name] = payload
                 return
             try:
@@ -87,10 +88,18 @@ class Store:
             self.db.execute("INSERT INTO points VALUES (?, ?, ?, ?)", (now, room, name, value))
             self.db.commit()
 
+    def firmware(self):
+        """The version this PC would build; git is asked at most every 30 s."""
+        if time.time() - self.built[0] > 30:
+            self.built = (time.time(), firmware_version())
+        return self.built[1]
+
     def state(self):
+        firmware = self.firmware()
         with self.lock:
             return {
                 "now": int(time.time()),
+                "firmware": firmware,
                 "rooms": [{"name": r, **self.info[r], "values": self.latest[r]} for r in self.rooms],
             }
 

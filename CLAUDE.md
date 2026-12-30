@@ -80,6 +80,7 @@ match `^[a-z][a-z0-9_-]{0,31}$` (the NAS rule; the build script enforces it).
 | `WIFI_SSID`, `WIFI_PASSWORD` | `secrets.ini` `[wifi]` |
 | `MQTT_HOST`, `MQTT_PORT` | `secrets.ini` `[mqtt]` |
 | `MQTT_PASSWORD` | `secrets.ini` `[rooms]`, the line for this room only |
+| `FW_VERSION` | `firmware_version()` in `tools/common.py` (git) |
 
 The build stops with a clear message if the room has no password, the name is
 invalid or the sensor type is unknown. Each firmware carries only its own MQTT
@@ -170,6 +171,7 @@ Plain numbers, retained, QoS 0:
 | `sensors/<room>/pressure` | `1013.2` (hPa), only with `aht20_bmp280` |
 | `sensors/<room>/rssi` | `-58` (WiFi signal, dBm) |
 | `sensors/<room>/ip` | the board's IP address, published on connect; text, so the NAS ignores it |
+| `sensors/<room>/version` | `FW_VERSION`, published on connect; text. Must never look like a plain number, or the NAS stores it as a value |
 | `sensors/<room>/status` | `online`; last will sets `offline` |
 
 `mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
@@ -227,10 +229,10 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   and released to the account. The grant also opens that account's folders:
   keep it in memory only. A refused sign-in must not be retried (the NAS locks
   an account for 10 minutes after 5 wrong passwords).
-- **Not run against the real NAS yet** (no `[nas]` account in `secrets.ini`
-  when it was written, 2026-12-30): tested only against a stand-in that answers
-  in the formats read from the ShareOS source. Remove this line once it has
-  shown real history.
+- The NAS account needs web login **and the "Files" switch on**: with Files off
+  the sign-in and the grant work, but the sensors service answers 403
+  (`app_grant_perm` wants `files_allowed`). Works against the real NAS with the
+  account `sensors` (2026-12-30).
 - The dashboard binds to 127.0.0.1 and has no sign-in. `POST /api/ota` starts a
   firmware update, so it only accepts requests with this page's `Origin` and
   the `X-Sensorboard` header; keep that check.
@@ -238,6 +240,21 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   of the palette in the page's CSS), never its rank among the visible lines.
 - To look at the dashboard, start `sensorboard` from `.claude/launch.json` in
   the Browser pane.
+
+## Firmware version
+
+`firmware_version()` in `tools/common.py` is used by the build script and by
+the tools, so a board's version can be compared with what this PC would build:
+`git describe --tags --match "v[0-9]*"` of the last commit that touched
+`FIRMWARE_PATHS` (`src`, `scripts`, `platformio.ini`), plus `+` when those have
+uncommitted changes. Consequences:
+
+- Flash boards from a **committed** tree, or they report a `+` version and the
+  dashboard shows "update available" for ever.
+- A release is a tag `vMAJOR.MINOR.PATCH` on a firmware commit, pushed with
+  `git push origin <tag>`. Tag first, then update the boards. Create and push
+  tags only when the user asks.
+- Docs or tools commits do not change the version and need no board update.
 
 ## Rules
 
