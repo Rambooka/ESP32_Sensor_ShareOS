@@ -73,3 +73,7 @@ Testing/
 
 # Credentials (WiFi and MQTT passwords)
 secrets.ini
+
+# Tools: recorded sensor values, Python cache
+tools/data/
+__pycache__/

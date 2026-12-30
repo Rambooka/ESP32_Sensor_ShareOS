@@ -23,6 +23,10 @@
 //   sensors/<room>/humidity      e.g. 60.8
 //   sensors/<room>/pressure      e.g. 1013.2 (hPa, AHT20+BMP280 only)
 //   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
+//   sensors/<room>/ip            the board's IP address (text; the NAS ignores it)
+//
+// New firmware can be sent over WiFi (pio run -e <room> -t upload --upload-port
+// <IP address>); the password for it is the room's MQTT password.
 //   sensors/<room>/status        online / offline
 //
 // Onboard LED, RGB on the S3 dev kit / single blue LED on the other boards:
@@ -33,6 +37,7 @@
 //   magenta flash             / 1 s flash      the sensor did not answer
 
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #ifdef SENSOR_AHT20_BMP280
 #include <Adafruit_AHTX0.h>
@@ -80,6 +85,7 @@ static uint32_t lastRead = 0;
 static uint32_t lastPublish = 0;
 static uint32_t lastMqttTry = 0;
 static bool wifiWasUp = false;
+static bool otaStarted = false;
 static bool published = false;   // nothing sent yet: send the first reading at once
 
 // Print a line on serial. Boards with a native USB port (S3, C3) get it there
@@ -224,6 +230,24 @@ static void updateLed()
   }
 }
 
+// Firmware updates over WiFi. Started once, when WiFi is up for the first time.
+static void startOta()
+{
+  ArduinoOTA.setHostname("sensor-" DEVICE_NAME);
+  ArduinoOTA.setPassword(MQTT_PASSWORD);
+  ArduinoOTA.onStart([]() {
+    out("Firmware update over WiFi starting");
+    setLed(LED_BRIGHTNESS, LED_BRIGHTNESS, LED_BRIGHTNESS);   // white / lit
+  });
+  ArduinoOTA.onEnd([]() {
+    out("Firmware update done, restarting");
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    outf("Firmware update failed (error %d)", (int)error);
+  });
+  ArduinoOTA.begin();
+}
+
 // Keeps WiFi and MQTT connected without ever blocking the sensor loop for long.
 static void serviceNetwork()
 {
@@ -234,6 +258,12 @@ static void serviceNetwork()
     else out("WiFi lost, reconnecting...");
   }
   if (!wifiUp) return;   // the WiFi stack reconnects by itself
+
+  if (!otaStarted) {
+    otaStarted = true;
+    startOta();
+  }
+  ArduinoOTA.handle();   // an update that comes in is received in here
 
   if (mqtt.connected()) {
     mqtt.loop();
@@ -247,6 +277,8 @@ static void serviceNetwork()
   if (mqtt.connect(DEVICE_NAME, DEVICE_NAME, MQTT_PASSWORD,
                    MQTT_TOPIC_PREFIX "/status", 0, true, "offline")) {
     mqtt.publish(MQTT_TOPIC_PREFIX "/status", "online", true);
+    // where to send a firmware update to (tools/ota.py reads this)
+    mqtt.publish(MQTT_TOPIC_PREFIX "/ip", WiFi.localIP().toString().c_str(), true);
     outf("MQTT connected to %s:%d", MQTT_HOST, MQTT_PORT);
   } else {
     // -2: broker not reachable, 4: bad user/password, 5: not authorized

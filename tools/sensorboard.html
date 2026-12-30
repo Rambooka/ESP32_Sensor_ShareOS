@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Room sensors</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f4f4f2; --surface: #ffffff; --border: #dedcd6;
+  --text: #191919; --text-2: #666666; --grid: #e8e6e1;
+  --good: #1a7f37; --serious: #b3261e;
+  --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
+  --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647; --s-other: #8a8a8a;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #111111; --surface: #191919; --border: #333333;
+    --text: #efefef; --text-2: #9c9c9c; --grid: #2a2a2a;
+    --good: #0aac23; --serious: #eb6263;
+    --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
+    --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263; --s-other: #8a8a8a;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--text);
+  font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; }
+h1 { font-size: 20px; margin: 0 auto 0 0; font-weight: 650; }
+h2 { font-size: 15px; margin: 0; font-weight: 650; }
+.unit, .muted { color: var(--text-2); font-weight: 400; }
+button, .btn { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 7px; padding: 5px 11px; cursor: pointer; text-decoration: none; }
+button:hover, .btn:hover { border-color: var(--text-2); }
+button:focus-visible, .btn:focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 7px 0 0 7px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 7px 7px 0; }
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); border-color: var(--text); }
+#when { color: var(--text-2); min-width: 150px; text-align: center; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.card h2 { display: flex; align-items: center; gap: 8px; }
+.swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.state { margin-left: auto; font-size: 12px; font-weight: 500; color: var(--text-2); white-space: nowrap; }
+.state.online { color: var(--good); }
+.state.offline { color: var(--serious); }
+.values { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin: 10px 0 6px; }
+.values dt { color: var(--text-2); }
+.values dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.values dd small { font-weight: 400; color: var(--text-2); }
+.age { font-size: 12px; color: var(--text-2); }
+.chart { margin-bottom: 14px; }
+.chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; }
+.chart-head h2 { margin-right: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px; }
+.legend button { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; font-size: 12.5px; border-color: transparent; }
+.legend button[aria-pressed="false"] { color: var(--text-2); text-decoration: line-through; }
+.legend button[aria-pressed="false"] .swatch { opacity: .25; }
+.plot { position: relative; }
+svg { display: block; width: 100%; }
+svg text { fill: var(--text-2); font-size: 11px; }
+svg text.end { fill: var(--text); font-size: 11.5px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 7px 10px; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0,0,0,.18);
+  white-space: nowrap; z-index: 2; display: none; }
+.tip b { display: block; margin-bottom: 3px; font-weight: 600; }
+.tip div { display: flex; align-items: center; gap: 6px; }
+.tip span.v { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; font-weight: 600; }
+table { border-collapse: collapse; width: 100%; margin-top: 8px; font-size: 13px; }
+th, td { text-align: right; padding: 4px 8px; border-top: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
+th { color: var(--text-2); font-weight: 500; }
+th:first-child, td:first-child { text-align: left; }
+.note { color: var(--text-2); margin: 0 0 16px; }
+#firmware { margin-top: 20px; }
+#firmware td:last-child, #firmware th:last-child { text-align: right; }
+#firmware td, #firmware th { text-align: left; }
+button:disabled { opacity: .45; cursor: default; }
+#ota-log { margin: 12px 0 0; padding: 10px 12px; background: var(--page); border: 1px solid var(--border);
+  border-radius: 8px; font: 12.5px/1.5 ui-monospace, Consolas, monospace; max-height: 260px; overflow: auto;
+  white-space: pre-wrap; }
+.result { font-weight: 600; }
+.result.ok { color: var(--good); }
+.result.bad { color: var(--serious); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Room sensors</h1>
+    <div class="seg" id="ranges" role="group" aria-label="Time range"></div>
+    <button id="back" aria-label="Earlier">&lsaquo;</button>
+    <span id="when"></span>
+    <button id="fwd" aria-label="Later">&rsaquo;</button>
+    <a class="btn" id="csv" href="#">CSV</a>
+  </header>
+  <section class="cards" id="cards"></section>
+  <p class="note" id="note"></p>
+  <section id="charts"></section>
+  <section class="panel" id="firmware">
+    <div class="chart-head">
+      <h2>Firmware <span class="unit">update over WiFi</span></h2>
+      <button id="ota-all">Update all online</button>
+    </div>
+    <table id="ota-rooms"></table>
+    <pre id="ota-log" hidden></pre>
+  </section>
+</main>
+<script>
+"use strict";
+// kinds of values, by the end of the name: label, unit, digits
+const KINDS = [
+  [/temp(erature)?$/i, "Temperature", "°C", 1], [/hum(idity)?$/i, "Humidity", "%", 1],
+  [/pressure$/i, "Air pressure", "hPa", 1], [/(rssi|wifi_signal)$/i, "WiFi signal", "dBm", 0],
+  [/dew_?point$/i, "Dew point", "°C", 1], [/co2$/i, "CO₂", "ppm", 0],
+  [/battery$/i, "Battery", "%", 0], [/voltage$/i, "Voltage", "V", 2],
+];
+const ORDER = ["temperature", "humidity", "pressure", "rssi"];
+const kindOf = (name) => {
+  const k = KINDS.find((x) => x[0].test(name));
+  return k ? { label: k[1], unit: k[2], digits: k[3] } : { label: name.replace(/_/g, " "), unit: "", digits: 1 };
+};
+const RANGES = [["day", "Day"], ["week", "Week"], ["month", "Month"], ["year", "Year"]];
+const SPAN = { day: 86400, week: 7 * 86400, month: 31 * 86400, year: 366 * 86400 };
+
+let range = localStorage.getItem("range") || "day";
+if (!SPAN[range]) range = "day";
+let end = 0;                      // 0: up to now
+let rooms = [];                   // fixed order: a room keeps its colour
+let history = null;
+const hidden = new Set(JSON.parse(localStorage.getItem("hidden") || "[]"));
+const tables = new Set();         // charts with the table open
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, text) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+};
+const svgEl = (tag, attrs = {}, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+};
+// colour follows the room, never its rank among the visible ones
+const colour = (room) => { const i = rooms.indexOf(room); return i >= 0 && i < 8 ? `var(--s${i + 1})` : "var(--s-other)"; };
+const fmt = (v, digits) => v.toFixed(digits);
+const pad = (n) => String(n).padStart(2, "0");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const dayMonth = (d) => `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+function ago(sec) {
+  if (sec < 90) return `${Math.max(0, Math.round(sec))} s ago`;
+  if (sec < 5400) return `${Math.round(sec / 60)} min ago`;
+  if (sec < 172800) return `${Math.round(sec / 3600)} h ago`;
+  return `${Math.round(sec / 86400)} days ago`;
+}
+
+/* ---------- current values ---------- */
+
+function drawCards(state) {
+  const box = $("cards");
+  box.replaceChildren();
+  for (const r of state.rooms) {
+    const card = el("article", { class: "panel card" });
+    const h = el("h2");
+    const sw = el("span", { class: "swatch" });
+    sw.style.background = colour(r.name);
+    h.append(sw, el("span", {}, r.name));
+    const st = r.link !== "ok" ? ["", r.link] : r.status === "online" ? ["online", "● online"]
+      : r.status === "offline" ? ["offline", "○ offline"] : ["", "never seen"];
+    h.append(el("span", { class: "state " + st[0] }, st[1]));
+    card.append(h);
+
+    const names = Object.keys(r.values).sort((a, b) => {
+      const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b);
+      return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+    });
+    const dl = el("dl", { class: "values" });
+    let newest = null;
+    for (const n of names) {
+      const [value, t] = r.values[n], k = kindOf(n);
+      if (t != null && (newest == null || t > newest)) newest = t;
+      const dd = el("dd", {}, fmt(value, k.digits) + " ");
+      dd.append(el("small", {}, k.unit));
+      dl.append(el("dt", {}, k.label), dd);
+    }
+    card.append(dl);
+    const age = !names.length ? "No values yet"
+      : newest == null ? "Last values the broker kept" + (r.status === "online" ? "; waiting for a new one" : "")
+      : "Updated " + ago(state.now - newest);
+    card.append(el("div", { class: "age" }, age + (r.ip ? " · " + r.ip : "")));
+    box.append(card);
+  }
+}
+
+/* ---------- graphs ---------- */
+
+function niceTicks(lo, hi, count) {
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const raw = (hi - lo) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const ticks = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.999; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+
+function timeTicks(from, to) {
+  const out = [], d = new Date(from * 1000);
+  if (range === "day") {
+    d.setMinutes(0, 0, 0); d.setHours(Math.ceil(d.getHours() / 3) * 3);
+    for (; d / 1000 <= to; d.setHours(d.getHours() + 3)) out.push([d / 1000, clock(d)]);
+  } else if (range === "week") {
+    d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1);
+    for (; d / 1000 <= to; d.setDate(d.getDate() + 1)) out.push([d / 1000, `${DAYS[d.getDay()]} ${d.getDate()}`]);
+  } else if (range === "month") {
+    d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1);
+    for (; d / 1000 <= to; d.setDate(d.getDate() + 5)) out.push([d / 1000, dayMonth(d)]);
+  } else {
+    d.setHours(0, 0, 0, 0); d.setDate(1); d.setMonth(d.getMonth() + 1);
+    for (; d / 1000 <= to; d.setMonth(d.getMonth() + 1)) out.push([d / 1000, MONTHS[d.getMonth()]]);
+  }
+  return out;
+}
+
+const pointLabel = (t) => {
+  const d = new Date(t * 1000);
+  return range === "year" ? `${dayMonth(d)} ${d.getFullYear()}` : `${DAYS[d.getDay()]} ${dayMonth(d)}, ${clock(d)}`;
+};
+
+function drawChart(name, byRoom) {
+  const k = kindOf(name);
+  const panel = el("article", { class: "panel chart" });
+  const head = el("div", { class: "chart-head" });
+  const h = el("h2", {}, k.label + " ");
+  if (k.unit) h.append(el("span", { class: "unit" }, k.unit));
+  head.append(h);
+
+  const present = rooms.filter((r) => byRoom[r] && byRoom[r].length);
+  const shown = present.filter((r) => !hidden.has(r));
+  if (present.length > 1) {              // one series needs no legend: the title names it
+    const legend = el("div", { class: "legend" });
+    for (const r of present) {
+      const b = el("button", { "aria-pressed": String(!hidden.has(r)), title: "Show or hide " + r });
+      const sw = el("span", { class: "swatch" });
+      sw.style.background = colour(r);
+      b.append(sw, el("span", {}, r));
+      b.onclick = () => {
+        hidden.has(r) ? hidden.delete(r) : hidden.add(r);
+        localStorage.setItem("hidden", JSON.stringify([...hidden]));
+        drawCharts();
+      };
+      legend.append(b);
+    }
+    head.append(legend);
+  }
+  const tb = el("button", { "aria-pressed": String(tables.has(name)) }, "Table");
+  tb.onclick = () => { tables.has(name) ? tables.delete(name) : tables.add(name); drawCharts(); };
+  head.append(tb);
+  panel.append(head);
+
+  const plot = el("div", { class: "plot" });
+  panel.append(plot);
+  $("charts").append(panel);
+
+  const W = Math.max(320, plot.clientWidth), H = 220;
+  const direct = shown.length > 1 && shown.length <= 4;   // few lines: name them at the end too
+  const m = { l: 46, r: direct ? 112 : 14, t: 10, b: 24 };
+  const { from, to, step } = history;
+  const band = shown.length === 1;       // one room: show lowest to highest as a band
+
+  let lo = Infinity, hi = -Infinity;
+  for (const r of shown) for (const p of byRoom[r]) {
+    lo = Math.min(lo, band ? p[2] : p[1]); hi = Math.max(hi, band ? p[3] : p[1]);
+  }
+  if (!isFinite(lo)) { lo = 0; hi = 1; }
+  const ticks = niceTicks(lo, hi, 4);
+  lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const x = (t) => m.l + (t - from) / (to - from) * (W - m.l - m.r);
+  const y = (v) => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b);
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": `${k.label} for ${shown.join(", ") || "no rooms"}` });
+  const digits = ticks.some((t) => t % 1) ? Math.max(1, k.digits) : 0;
+  for (const t of ticks) {
+    svg.append(svgEl("line", { x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), stroke: "var(--grid)", "stroke-width": 1 }));
+    svg.append(svgEl("text", { x: m.l - 7, y: y(t) + 4, "text-anchor": "end" }, fmt(t, digits)));
+  }
+  for (const [t, label] of timeTicks(from, to)) {
+    if (x(t) < m.l + 12 || x(t) > W - m.r - 12) continue;
+    svg.append(svgEl("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, label));
+  }
+
+  const ends = [];
+  for (const r of shown) {
+    const pts = byRoom[r];
+    // a gap in the recording breaks the line instead of drawing across it
+    const runs = [];
+    for (const p of pts) {
+      const last = runs[runs.length - 1];
+      if (last && p[0] - last[last.length - 1][0] <= step * 2.5) last.push(p); else runs.push([p]);
+    }
+    for (const run of runs) {
+      if (band && run.length > 1) {
+        const up = run.map((p) => `${x(p[0])},${y(p[3])}`), down = run.slice().reverse().map((p) => `${x(p[0])},${y(p[2])}`);
+        svg.append(svgEl("polygon", { points: up.concat(down).join(" "), fill: colour(r), opacity: 0.16 }));
+      }
+      if (run.length === 1) {
+        svg.append(svgEl("circle", { cx: x(run[0][0]), cy: y(run[0][1]), r: 2.5, fill: colour(r) }));
+      } else {
+        svg.append(svgEl("polyline", { points: run.map((p) => `${x(p[0])},${y(p[1])}`).join(" "), fill: "none",
+          stroke: colour(r), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+      }
+    }
+    const lastP = pts[pts.length - 1];
+    ends.push({ r, y: y(lastP[1]) });
+  }
+  if (direct) {
+    ends.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 13);
+    for (const e of ends) {
+      svg.append(svgEl("circle", { cx: W - m.r + 9, cy: e.y, r: 3.5, fill: colour(e.r) }));
+      svg.append(svgEl("text", { class: "end", x: W - m.r + 17, y: e.y + 4 }, e.r));
+    }
+  }
+
+  const cross = svgEl("line", { y1: m.t, y2: H - m.b, stroke: "var(--text-2)", "stroke-width": 1, visibility: "hidden" });
+  const dots = svgEl("g");
+  svg.append(cross, dots);
+  plot.append(svg);
+  const tip = el("div", { class: "tip" });
+  plot.append(tip);
+
+  const times = [...new Set(shown.flatMap((r) => byRoom[r].map((p) => p[0])))].sort((a, b) => a - b);
+  const hide = () => { tip.style.display = "none"; cross.setAttribute("visibility", "hidden"); dots.replaceChildren(); };
+  svg.addEventListener("mouseleave", hide);
+  svg.addEventListener("mousemove", (ev) => {
+    if (!times.length) return;
+    const box = svg.getBoundingClientRect();
+    const px = (ev.clientX - box.left) * (W / box.width);
+    const t = from + (px - m.l) / (W - m.l - m.r) * (to - from);
+    const near = times.reduce((a, b) => (Math.abs(b - t) < Math.abs(a - t) ? b : a));
+    cross.setAttribute("x1", x(near)); cross.setAttribute("x2", x(near)); cross.setAttribute("visibility", "visible");
+    dots.replaceChildren();
+    tip.replaceChildren(el("b", {}, pointLabel(near)));
+    for (const r of shown) {
+      const p = byRoom[r].find((q) => q[0] === near);
+      if (!p) continue;
+      dots.append(svgEl("circle", { cx: x(near), cy: y(p[1]), r: 4, fill: colour(r), stroke: "var(--surface)", "stroke-width": 2 }));
+      const row = el("div");
+      const sw = el("span", { class: "swatch" });
+      sw.style.background = colour(r);
+      const text = band && p[2] !== p[3] ? `${fmt(p[1], k.digits)} ${k.unit} (${fmt(p[2], k.digits)} – ${fmt(p[3], k.digits)})`
+        : `${fmt(p[1], k.digits)} ${k.unit}`;
+      row.append(sw, el("span", {}, r), el("span", { class: "v" }, text));
+      tip.append(row);
+    }
+    tip.style.display = "block";
+    const left = x(near) * (box.width / W);
+    tip.style.left = (left + tip.offsetWidth + 24 > box.width ? left - tip.offsetWidth - 12 : left + 12) + "px";
+    tip.style.top = "8px";
+  });
+
+  if (tables.has(name)) {
+    const table = el("table");
+    const hr = el("tr");
+    for (const c of ["Room", "Lowest", "Mean", "Highest", "Latest"]) hr.append(el("th", {}, c));
+    table.append(hr);
+    for (const r of present) {
+      const pts = byRoom[r], mean = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+      const tr = el("tr");
+      const cells = [Math.min(...pts.map((p) => p[2])), mean, Math.max(...pts.map((p) => p[3])), pts[pts.length - 1][1]];
+      tr.append(el("td", {}, r));
+      for (const c of cells) tr.append(el("td", {}, `${fmt(c, k.digits)} ${k.unit}`));
+      table.append(tr);
+    }
+    panel.append(table);
+  }
+}
+
+function drawCharts() {
+  $("charts").replaceChildren();
+  if (!history) return;
+  const names = Object.keys(history.series).sort((a, b) => {
+    const ia = ORDER.indexOf(a), ib = ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+  });
+  $("note").textContent = names.length ? ""
+    : "No recorded values in this period. This tool records only while it is running; the NAS keeps the full history.";
+  for (const n of names) drawChart(n, history.series[n]);
+}
+
+/* ---------- firmware updates ---------- */
+
+let lastState = null;
+let otaState = { running: false, log: [], results: {} };
+
+function drawFirmware() {
+  if (!lastState) return;
+  const table = $("ota-rooms");
+  table.replaceChildren();
+  const hr = el("tr");
+  for (const c of ["Room", "Status", "IP address", "WiFi signal", ""]) hr.append(el("th", {}, c));
+  table.append(hr);
+  let ready = 0;
+  for (const r of lastState.rooms) {
+    const can = r.link === "ok" && r.status === "online" && !!r.ip;
+    if (can) ready++;
+    const why = can ? "" : r.status !== "online" ? "The board is not online"
+      : "This board's firmware is too old to update over WiFi; flash it once over USB";
+    const tr = el("tr");
+    tr.append(el("td", {}, r.name), el("td", {}, r.link !== "ok" ? r.link : r.status || "never seen"),
+      el("td", {}, r.ip || "–"), el("td", {}, r.values.rssi ? `${fmt(r.values.rssi[0], 0)} dBm` : "–"));
+    const td = el("td");
+    const res = otaState.results[r.name];
+    if (res != null) td.append(el("span", { class: "result " + (res ? "ok" : "bad") }, res ? "✓ updated  " : "✗ not updated  "));
+    const b = el("button", { title: why }, "Update");
+    b.disabled = !can || otaState.running;
+    b.onclick = () => startOta([r.name]);
+    td.append(b);
+    tr.append(td);
+    table.append(tr);
+  }
+  $("ota-all").disabled = !ready || otaState.running;
+  $("ota-all").textContent = otaState.running ? "Updating…" : "Update all online";
+  const log = $("ota-log");
+  log.hidden = !otaState.log.length;
+  const text = otaState.log.join("\n");
+  if (log.textContent !== text) { log.textContent = text; log.scrollTop = log.scrollHeight; }
+}
+
+async function startOta(names) {
+  if (!confirm(`Build and send new firmware over WiFi to: ${names.join(", ")}?\n\nEach board restarts when it is done.`)) return;
+  const answer = await (await fetch("/api/ota", { method: "POST",
+    headers: { "Content-Type": "application/json", "X-Sensorboard": "1" }, body: JSON.stringify({ rooms: names }) })).json();
+  if (answer.error) alert("Not started: " + answer.error);
+  loadOta();
+}
+
+async function loadOta() {
+  try { otaState = await (await fetch("/api/ota")).json(); } catch (e) { return; }
+  drawFirmware();
+  if (otaState.running) setTimeout(loadOta, 1500);
+}
+
+$("ota-all").onclick = () => startOta(lastState.rooms.filter((r) => r.link === "ok" && r.status === "online" && r.ip).map((r) => r.name));
+
+/* ---------- loading ---------- */
+
+function drawControls() {
+  const box = $("ranges");
+  box.replaceChildren();
+  for (const [key, label] of RANGES) {
+    const b = el("button", { "aria-pressed": String(key === range) }, label);
+    b.onclick = () => { range = key; end = 0; localStorage.setItem("range", key); drawControls(); loadHistory(); };
+    box.append(b);
+  }
+  $("fwd").disabled = !end;
+}
+
+async function loadState() {
+  try {
+    const state = await (await fetch("/api/state")).json();
+    if (!rooms.length) rooms = state.rooms.map((r) => r.name);
+    lastState = state;
+    drawCards(state);
+    drawFirmware();
+  } catch (e) {
+    $("cards").replaceChildren(el("p", { class: "note" }, "The dashboard program is not running. Start it again with: python tools/sensorboard.py"));
+  }
+}
+
+async function loadHistory() {
+  try {
+    const q = `range=${range}` + (end ? `&end=${end}` : "");
+    history = await (await fetch("/api/history?" + q)).json();
+    rooms = history.rooms;
+    const a = new Date(history.from * 1000), b = new Date((history.to - 1) * 1000);
+    $("when").textContent = range === "day" ? `${dayMonth(a)} ${clock(a)} – ${dayMonth(b)} ${clock(b)}` : `${dayMonth(a)} – ${dayMonth(b)}`;
+    $("csv").href = "/api/export.csv?" + q;
+    drawCharts();
+  } catch (e) { /* loadState shows the message */ }
+}
+
+$("back").onclick = () => { end = (end || Math.floor(Date.now() / 1000)) - SPAN[range]; drawControls(); loadHistory(); };
+$("fwd").onclick = () => {
+  end += SPAN[range];
+  if (end >= Date.now() / 1000) end = 0;
+  drawControls(); loadHistory();
+};
+let resizeTimer;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 150); });
+
+drawControls();
+loadState().then(loadHistory);
+loadOta();
+setInterval(loadState, 5000);
+setInterval(() => { if (!end) loadHistory(); }, 60000);
+</script>
+</body>
+</html>

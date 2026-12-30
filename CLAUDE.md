@@ -19,6 +19,10 @@ to wiring, settings, LED behaviour or the per-board steps.
 | `secrets.ini` | WiFi, broker address, one MQTT password per room. **Not in git** |
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
+| `tools/ota.py` | Command-line firmware update over WiFi; `update_room()` is also used by the dashboard |
+| `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, firmware updates |
+| `tools/common.py` | `load_settings()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
+| `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
 ## Build, flash, monitor
 
@@ -31,6 +35,16 @@ $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 & $pio device monitor -p COM4 -b 115200                # serial
 ```
 
+- Over WiFi (boards already running this firmware): `python tools/ota.py <room>`
+  (`--list` shows rooms, status, IP; `--all` updates every online room). It
+  reads the board's IP from `sensors/<room>/ip`, runs the upload, retries once
+  and waits for the board to report back. Underneath it is the same upload command
+  with the board's IP address as `--upload-port`. PlatformIO switches to
+  `espota` by itself; `room_config.py` adds `--auth=<room's MQTT password>`
+  when the port is not a COM port. The IP is on the NAS under Services > MQTT
+  (Devices list) or on serial. Do not use `.local` names: mDNS discovery is
+  unreliable on this PC. If it ends with "No response from device", the Windows
+  firewall is blocking Python's incoming connection.
 - Always pass `-e <room>`. Plain `pio run` builds only `default_envs`
   (`ray-office`).
 - A first build of a new board type takes minutes; later builds ~25 s. Run
@@ -133,6 +147,10 @@ room on every board type.
   `Serial0` is the UART, and every line goes to both. On the classic ESP32
   and the ESP8266 there is only `Serial` (UART). Guard any `Serial0` use with
   `#if ARDUINO_USB_CDC_ON_BOOT`; print through `out()` / `outf()`.
+- OTA: `ArduinoOTA` is started the first time WiFi comes up and handled in
+  `serviceNetwork()`. Its password is the room's MQTT password, so a board
+  refuses firmware built for another room. Every board type must keep two app
+  partitions (the `default*.csv` tables and the 4 MB ESP8266 layout do).
 - Arduino core is 2.0.17 (platform `espressif32` 6.9.0): `neopixelWrite()`
   drives the RGB LED, no extra library.
 - The ESP8266 is a different core: wrap anything ESP32-only in
@@ -149,6 +167,7 @@ Plain numbers, retained, QoS 0:
 | `sensors/<room>/humidity` | `60.8` (% RH) |
 | `sensors/<room>/pressure` | `1013.2` (hPa), only with `aht20_bmp280` |
 | `sensors/<room>/rssi` | `-58` (WiFi signal, dBm) |
+| `sensors/<room>/ip` | the board's IP address, published on connect; text, so the NAS ignores it |
 | `sensors/<room>/status` | `online`; last will sets `offline` |
 
 `mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
@@ -185,6 +204,24 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   `humidity`, `pressure`, `rssi`, `dewpoint`, `co2`, `battery`, `voltage` and
   more. Name any new topic to match that list.
 
+## Tools (`tools/`)
+
+- Standard library only; do not add pip dependencies. Run with the system
+  `python` (3.14 here).
+- The tools sign in to the broker **as each room** (user = room, password from
+  `secrets.ini`) with a different client id than the board (`pc-<room>-<hex>`),
+  which may read `sensors/<room>/#`. There is no account that reads all rooms.
+- The dashboard records values itself into `tools/data/sensorboard.db` (not in
+  git), at most one point per series per 30 s; retained messages are shown but
+  not recorded. It cannot read the NAS's history.
+- The dashboard binds to 127.0.0.1 and has no sign-in. `POST /api/ota` starts a
+  firmware update, so it only accepts requests with this page's `Origin` and
+  the `X-Sensorboard` header; keep that check.
+- Chart colours: a room's colour is its position in `platformio.ini` (slots 1-8
+  of the palette in the page's CSS), never its rank among the visible lines.
+- To look at the dashboard, start `sensorboard` from `.claude/launch.json` in
+  the Browser pane.
+
 ## Rules
 
 - **Secrets:** never commit `secrets.ini`, never put WiFi or MQTT passwords in
@@ -219,4 +256,6 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
 
 - The C3 SuperMini, 38-pin ESP32 and NodeMCU ESP8266 builds compile but have
   never run on a real board (LED pin and polarity, flashing, WiFi range are assumptions).
+- Updating over WiFi (OTA) works on the S3 boards (`ray-office`, 2026-12-30);
+  not tried on the C3, 38-pin ESP32 or ESP8266.
 - No DHT11 or AHT20+BMP280 has been read; only AM2302 sensors have been used.

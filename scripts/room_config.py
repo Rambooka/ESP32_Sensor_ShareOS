@@ -61,6 +61,12 @@ if sensor not in SENSORS:
     )
 sensor_define, sensor_name = SENSORS[sensor]
 
+# Upload over WiFi: "--upload-port <IP address>" makes PlatformIO use espota.
+# It then needs the board's update password, which is the room's MQTT password.
+upload_port = env.subst("$UPLOAD_PORT")
+if upload_port and not re.match(r"^(COM\d+|/dev/)", upload_port, re.I):
+    env.Append(UPLOAD_FLAGS=["--auth=" + password])
+
 env.Append(
     CPPDEFINES=[
         sensor_define,

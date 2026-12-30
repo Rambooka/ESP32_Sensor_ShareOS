@@ -158,6 +158,73 @@ Everything else is free.
 After that the board only needs USB power. It reconnects by itself after a power
 cut or a WiFi dropout.
 
+## Updating a board over WiFi
+
+Once a board runs this firmware and is on WiFi, new firmware can be sent to it
+without a USB cable. The very first flash of a board always needs USB.
+
+The easy way is the dashboard (see [Tools](#tools)): its Firmware section has an
+Update button per room. From the command line:
+
+```
+python tools/ota.py --list           # rooms, online or not, IP address, WiFi signal
+python tools/ota.py lounge-room      # build and send the firmware for one room
+python tools/ota.py --all            # every room that is online
+```
+
+The tool finds the board's address by itself (each board publishes it to the
+broker), builds that room's firmware, sends it, and waits until the board
+reports back online.
+
+- A board only accepts an update with its own room's password (the MQTT password
+  from `secrets.ini`), so firmware for one room cannot land on another.
+- The first time, Windows may ask whether to let Python through the firewall.
+  Allow it on private networks, or the upload stops with "No response from
+  device".
+- During the update the status LED is lit steadily (white on the RGB LED), then
+  the board restarts by itself.
+- An upload sometimes fails on the first try; the tool tries a second time by
+  itself.
+
+Without the tool, PlatformIO does the same when given the board's IP address in
+place of a COM port:
+`pio run -e lounge-room -t upload --upload-port 192.168.1.95`.
+
+## Tools
+
+Two Python programs in `tools/`. They need Python 3 and nothing else installed.
+Both read `secrets.ini` and sign in to the broker as the rooms themselves.
+
+### Dashboard
+
+```
+python tools/sensorboard.py
+```
+
+Opens a page in the browser (http://localhost:8765) and keeps running until
+Ctrl+C:
+
+- **Current values** per room, with online/offline, the time of the last value,
+  the board's IP address and WiFi signal.
+- **Graphs** for day, week, month and year, one per kind of value with every
+  room in it. `‹` and `›` step back and forward. Click a room in the legend to
+  hide or show its line. With one room shown, the band is lowest to highest.
+- **Table** under each graph on request: lowest, mean, highest and latest.
+- **CSV** downloads the recorded values of the period shown.
+- **Firmware**: update one room or all online rooms over WiFi, with the progress
+  shown on the page.
+
+The graphs show only what this program recorded while it was running (kept in
+`tools/data/sensorboard.db`). They start empty and have gaps for the times it
+was off. The full history is on the NAS, in its SensorBoard app.
+
+The page is served to this PC only and has no sign-in.
+
+### Firmware over WiFi
+
+`tools/ota.py`, described under
+[Updating a board over WiFi](#updating-a-board-over-wifi).
+
 ## Board type
 
 Every room is built for the ESP32-S3 dev kit unless told otherwise. For a room
@@ -247,6 +314,7 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/humidity` | `60.8` (% RH) |
 | `sensors/<room>/pressure` | `1013.2` (hPa, AHT20+BMP280 only) |
 | `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
+| `sensors/<room>/ip` | the board's IP address (text; the NAS does not store it) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
@@ -308,3 +376,6 @@ Settings at the top of `src/main.cpp`:
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `scripts/room_config.py` | Passes the chosen room's settings into the build, so a board only carries its own password |
 | `src/main.cpp` | The firmware |
+| `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
+| `tools/ota.py` | Sends firmware to rooms over WiFi |
+| `tools/common.py` | Settings and the small MQTT client the tools share |
