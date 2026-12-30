@@ -100,7 +100,7 @@ button:disabled { opacity: .45; cursor: default; }
     <a class="btn" id="csv" href="#">CSV</a>
   </header>
   <section class="cards" id="cards"></section>
-  <p class="note" id="note"></p>
+  <p class="note" id="note">Loading the history…</p>
   <section id="charts"></section>
   <section class="panel" id="firmware">
     <div class="chart-head">
@@ -428,12 +428,12 @@ function drawFirmware() {
     tr.append(el("td", {}, r.name), el("td", {}, r.link !== "ok" ? r.link : r.status || "never seen"),
       el("td", {}, r.ip || "–"), el("td", {}, r.values.rssi ? `${fmt(r.values.rssi[0], 0)} dBm` : "–"));
     // boards with firmware from before v1.1 do not say what they are
-    const b = r.build || {};
-    const chipWrong = r.board && b.board && r.board !== b.board;
-    const sensorNew = r.sensor_type && b.sensor_type && r.sensor_type !== b.sensor_type;
+    const want = r.build || {};
+    const chipWrong = r.board && want.board && r.board !== want.board;
+    const sensorNew = r.sensor_type && want.sensor_type && r.sensor_type !== want.sensor_type;
     const bd = el("td", {}, r.board || "–"), sd = el("td", {}, r.sensor_type || "–");
-    if (chipWrong) bd.append(el("span", { class: "fw-old" }, `  platformio.ini says ${b.board}`));
-    if (sensorNew) sd.append(el("span", { class: "fw-old" }, `  update changes it to ${b.sensor_type}`));
+    if (chipWrong) bd.append(el("span", { class: "fw-old" }, `  platformio.ini says ${want.board}`));
+    if (sensorNew) sd.append(el("span", { class: "fw-old" }, `  update changes it to ${want.sensor_type}`));
     tr.append(bd, sd);
     // the board's version, and in words whether it is what this PC would send
     const fw = el("td", {}, r.version || (r.status ? "not reported" : "–"));
