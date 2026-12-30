@@ -197,12 +197,15 @@ Both read `secrets.ini` and sign in to the broker as the rooms themselves.
 
 ### Dashboard
 
+Double-click **`Dashboard.bat`** in the project folder, or run:
+
 ```
 python tools/sensorboard.py
 ```
 
-Opens a page in the browser (http://localhost:8765) and keeps running until
-Ctrl+C:
+It opens a page in the browser (http://localhost:8765) and keeps running until
+its window is closed (or Ctrl+C). Starting it a second time just opens the page
+of the one already running.
 
 - **Current values** per room, with online/offline, the time of the last value,
   the board's IP address and WiFi signal.

@@ -17,6 +17,7 @@ import argparse
 import csv
 import io
 import json
+import socket
 import sqlite3
 import sys
 import threading
@@ -264,6 +265,18 @@ def main():
     if not rooms:
         sys.exit("secrets.ini has no room with a password under [rooms].")
 
+    address = "http://localhost:%d" % args.port
+    # Already running (started twice)? Then just show it. Asked by connecting:
+    # on Windows a second program can open the same port without an error.
+    try:
+        socket.create_connection(("127.0.0.1", args.port), 0.5).close()
+        print("The dashboard is already running at %s" % address)
+        if not args.no_browser:
+            webbrowser.open(address)
+        return
+    except OSError:
+        pass
+
     store = Store(rooms)
     stopping = threading.Event()
     for room, password in rooms.items():
@@ -273,7 +286,6 @@ def main():
     # this PC only: the page has no sign-in
     updater = Updater(host, port, rooms)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(store, updater, args.port))
-    address = "http://localhost:%d" % args.port
     print("Sensor dashboard on %s  (Ctrl+C stops it)" % address)
     print("Reading %d rooms from the broker at %s:%d" % (len(rooms), host, port))
     if not args.no_browser:

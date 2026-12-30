@@ -22,6 +22,7 @@ to wiring, settings, LED behaviour or the per-board steps.
 | `tools/ota.py` | Command-line firmware update over WiFi; `update_room()` is also used by the dashboard |
 | `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, firmware updates |
 | `tools/common.py` | `load_settings()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
+| `Dashboard.bat` | Double-click starter for the dashboard |
 | `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
 ## Build, flash, monitor
