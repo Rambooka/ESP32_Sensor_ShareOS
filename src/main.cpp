@@ -24,6 +24,7 @@
 // MQTT topics (plain numbers, retained), as the ShareOS sensor history expects:
 //   sensors/<room>/temperature   e.g. 24.63
 //   sensors/<room>/humidity      e.g. 60.81
+//   sensors/<room>/dewpoint      e.g. 16.52 (°C, worked out from the two above)
 //   sensors/<room>/pressure      e.g. 1013.25 (hPa, AHT20+BMP280 only)
 //   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
 //   sensors/<room>/ip            the board's IP address (text; the NAS ignores it)
@@ -118,7 +119,7 @@ static void out(const char *line)
 
 static void outf(const char *fmt, ...)
 {
-  char line[96];
+  char line[128];
   va_list args;
   va_start(args, fmt);
   vsnprintf(line, sizeof(line), fmt, args);
@@ -350,6 +351,17 @@ static void serviceNetwork()
   }
 }
 
+// Dew point in °C: the temperature at which this air would start to form
+// condensation (Magnus formula; good to a few tenths of a degree indoors).
+// NAN when the humidity is not a usable value.
+static float dewPoint(float degC, float rh)
+{
+  if (!(rh > 0.5f && rh <= 100.0f)) return NAN;
+  const float a = 17.62f, b = 243.12f;
+  float gamma = logf(rh / 100.0f) + a * degC / (b + degC);
+  return b * gamma / (a - gamma);
+}
+
 // Publishes the means of the last 30 s; false if nothing was sent. Two
 // decimals: a mean moves in smaller steps than the sensor's 0.1, and the steps
 // would show in the graphs.
@@ -367,6 +379,11 @@ static bool publishMeans()
   bool ok = mqtt.publish(MQTT_TOPIC_PREFIX "/temperature", value, true);
   snprintf(value, sizeof(value), "%.2f", rh);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
+  float dew = dewPoint(degC, rh);
+  if (!isnan(dew)) {
+    snprintf(value, sizeof(value), "%.2f", dew);
+    ok = mqtt.publish(MQTT_TOPIC_PREFIX "/dewpoint", value, true) && ok;
+  }
   if (!isnan(hPa)) {
     snprintf(value, sizeof(value), "%.2f", hPa);
     ok = mqtt.publish(MQTT_TOPIC_PREFIX "/pressure", value, true) && ok;
@@ -381,9 +398,10 @@ static bool publishMeans()
     return false;
   }
   if (isnan(hPa)) {
-    outf("  -> published RH=%.2f %%  T=%.2f C (mean of %d, WiFi %d dBm)", rh, degC, count, dBm);
+    outf("  -> published RH=%.2f %%  T=%.2f C  DP=%.2f C (mean of %d, WiFi %d dBm)", rh, degC, dew, count, dBm);
   } else {
-    outf("  -> published RH=%.2f %%  T=%.2f C  P=%.2f hPa (mean of %d, WiFi %d dBm)", rh, degC, hPa, count, dBm);
+    outf("  -> published RH=%.2f %%  T=%.2f C  DP=%.2f C  P=%.2f hPa (mean of %d, WiFi %d dBm)",
+         rh, degC, dew, hPa, count, dBm);
   }
   flashLed(false, false, true, LED_FLASH_MS);   // blue
   return true;

@@ -9,7 +9,7 @@
   color-scheme: light;
   --page: #f4f4f2; --surface: #ffffff; --border: #dedcd6;
   --text: #191919; --text-2: #666666; --grid: #e8e6e1;
-  --good: #1a7f37; --serious: #b3261e;
+  --good: #1a7f37; --serious: #b3261e; --warning: #8a5a00;
   --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600;
   --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647; --s-other: #8a8a8a;
 }
@@ -18,7 +18,7 @@
     color-scheme: dark;
     --page: #111111; --surface: #191919; --border: #333333;
     --text: #efefef; --text-2: #9c9c9c; --grid: #2a2a2a;
-    --good: #0aac23; --serious: #eb6263;
+    --good: #0aac23; --serious: #eb6263; --warning: #d6a02a;
     --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05;
     --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263; --s-other: #8a8a8a;
   }
@@ -85,6 +85,9 @@ button:disabled { opacity: .45; cursor: default; }
 .fw-old, .fw-ok { color: var(--text-2); font-size: 12px; }
 .fw-old { font-weight: 600; color: var(--text); }
 .result { font-weight: 600; }
+.mould-raised { color: var(--warning); }
+.mould-high { color: var(--serious); }
+.mould-why { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
 #alerts-now { border-color: var(--serious); margin-bottom: 14px; }
 #alerts-now h2 { color: var(--serious); margin-bottom: 6px; }
 #alerts-now ul, #alert-log { list-style: none; margin: 0; padding: 0; }
@@ -136,6 +139,10 @@ button:disabled { opacity: .45; cursor: default; }
       <label><input id="notify" type="checkbox"> Windows notification for a new alert</label>
     </div>
     <div class="row">
+      <label><input id="mould-alert" type="checkbox"> Alert when a room's mould risk is high
+        <span class="muted">(12 h of the last 24 at 70 % humidity or more)</span></label>
+    </div>
+    <div class="row">
       <button id="alert-save">Save</button>
       <button id="alert-test">Send a test notification</button>
       <span id="alert-msg" role="status"></span>
@@ -161,7 +168,7 @@ const KINDS = [
   [/dew_?point$/i, "Dew point", "°C", 1], [/co2$/i, "CO₂", "ppm", 0],
   [/battery$/i, "Battery", "%", 0], [/voltage$/i, "Voltage", "V", 2],
 ];
-const ORDER = ["temperature", "humidity", "pressure", "rssi"];
+const ORDER = ["temperature", "humidity", "dewpoint", "pressure", "rssi"];
 const kindOf = (name) => {
   const k = KINDS.find((x) => x[0].test(name));
   return k ? { label: k[1], unit: k[2], digits: k[3] } : { label: name.replace(/_/g, " "), unit: "", digits: 1 };
@@ -235,7 +242,16 @@ function drawCards(state) {
       dd.append(el("small", {}, k.unit));
       dl.append(el("dt", {}, k.label), dd);
     }
+    // mould risk: a word and a mark, never the colour alone; the reason below it when it is not low
+    const m = r.mould;
+    if (m && names.length) {
+      const cls = m.level === "raised" ? "mould-raised" : m.level === "high" || m.level === "very high" ? "mould-high" : "";
+      const mark = m.level === "low" ? "✓ " : m.level ? "⚠ " : "";
+      dl.append(el("dt", {}, "Mould risk"), el("dd", { class: cls, title: m.text }, mark + (m.level || "not known yet")));
+    }
     card.append(dl);
+    // the reason, unless the alert line at the foot of the card says it already
+    if (m && names.length && m.level !== "low" && !mine.some((x) => x.kind === "mould")) card.append(el("div", { class: "mould-why" }, m.text));
     const age = !names.length ? "No values yet"
       : newest == null ? "Last values the broker kept" + (r.status === "online" ? "; waiting for a new one" : "")
       : "Updated " + ago(state.now - newest);
@@ -497,6 +513,7 @@ function drawLimits(settings) {
   }
   $("offline-minutes").value = settings.offline_minutes;
   $("notify").checked = settings.notify;
+  $("mould-alert").checked = settings.mould_alert;
 }
 
 function drawAlertLog(log) {
@@ -535,7 +552,8 @@ $("alert-save").onclick = async () => {
   }
   const msg = $("alert-msg");
   try {
-    const answer = await post("/api/alerts", { limits, offline_minutes: Number($("offline-minutes").value || 0), notify: $("notify").checked });
+    const answer = await post("/api/alerts", { limits, offline_minutes: Number($("offline-minutes").value || 0), notify: $("notify").checked,
+      mould_alert: $("mould-alert").checked });
     msg.textContent = answer.error ? "Not saved: " + answer.error : "Saved. Alerts follow within 10 seconds.";
     if (!answer.error) drawLimits(answer.settings);
   } catch (e) { msg.textContent = "Not saved: the dashboard program did not answer."; }

@@ -146,7 +146,7 @@ Everything else is free.
    WiFi connected, IP 192.168.1.x
    MQTT connected to 192.168.1.199:1883
    RH=60.8 %  T=24.6 C
-     -> published RH=60.80 %  T=24.60 C (mean of 1, WiFi -58 dBm)
+     -> published RH=60.80 %  T=24.60 C  DP=16.51 C (mean of 1, WiFi -58 dBm)
    ```
 
 7. **Check it on the NAS.** On Services > MQTT the device shows "connected" and
@@ -248,8 +248,9 @@ of the one already running.
   hide or show its line. With one room shown, the band is lowest to highest.
 - **Table** under each graph on request: lowest, mean, highest and latest.
 - **CSV** downloads the recorded values of the period shown.
-- **Alerts**: warns when a room passes a limit you set or a board goes
-  offline; see [Alerts](#alerts) below.
+- **Mould risk** per room, on its card; see [Mould risk](#mould-risk) below.
+- **Alerts**: warns when a room passes a limit you set, a board goes offline
+  or a room's mould risk is high; see [Alerts](#alerts) below.
 - **Firmware**: each board's chip, sensor type and firmware version, whether
   that version is the one this PC would send ("current" or "update
   available"), and buttons to update one room or all online rooms over WiFi,
@@ -317,6 +318,33 @@ locks an account for 10 minutes after 5 wrong passwords.
 
 The page is served to this PC only and has no sign-in.
 
+#### Mould risk
+
+Mould needs a damp surface for a long time, not a short peak after a shower.
+So the dashboard looks at each room's humidity over the last 24 hours and
+counts the hours at or above 70 % and 80 %:
+
+| Mould risk | Last 24 hours |
+| --- | --- |
+| low | less than 3 hours at 70 % or more |
+| raised | 3 hours or more at 70 % or more |
+| high | 12 hours or more at 70 % or more, or 6 hours or more at 80 % or more |
+| very high | 12 hours or more at 80 % or more |
+
+The room's card shows the level and, when it is not low, the hours behind it.
+A room needs 6 hours of values before it gets a level. It is worked out again
+every 5 minutes.
+
+The sensor measures the air in the middle of the room. On a cold wall, behind
+furniture or at a window the air is cooler and so more humid than that, which
+is why 70 % in the room already counts. Take it as a hint where to look and to
+air or heat more, not as a measurement of mould. A sensor that reads too high
+gives a risk that is too high: compare it with another sensor before acting on
+one room that stands out.
+
+The level is worked out by the dashboard, so it is not on the NAS. The NAS's
+SensorBoard shows the dew point the boards send.
+
 #### Alerts
 
 The dashboard watches the rooms while it is running and raises an alert when:
@@ -325,7 +353,8 @@ The dashboard watches the rooms while it is running and raises an alert when:
   allow, or a WiFi signal weaker than you allow;
 - **a board goes offline**: the broker reports it gone, or it has sent nothing
   for a number of minutes (5 unless you change it; 0 switches this off);
-- **the NAS cannot be reached** from this PC for a minute and a half.
+- **the NAS cannot be reached** from this PC for a minute and a half;
+- **a room's mould risk is high** or very high (can be switched off).
 
 An alert shows as a red box at the top of the page, on the room's card and as a
 number in the browser tab's title. A new alert also gives a Windows
@@ -447,6 +476,7 @@ The WiFi signal is averaged the same way. Published as plain retained numbers:
 | --- | --- |
 | `sensors/<room>/temperature` | `24.63` (°C) |
 | `sensors/<room>/humidity` | `60.81` (% RH) |
+| `sensors/<room>/dewpoint` | `16.52` (°C), worked out from temperature and humidity |
 | `sensors/<room>/pressure` | `1013.25` (hPa, AHT20+BMP280 only) |
 | `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
 | `sensors/<room>/ip` | the board's IP address (text; the NAS does not store it) |
@@ -457,6 +487,10 @@ The WiFi signal is averaged the same way. Published as plain retained numbers:
 
 30 seconds is the finest interval the NAS stores.
 
+- The **dew point** is the temperature at which the room's air would start to
+  form condensation. A surface colder than that (a window, an outside wall)
+  gets wet. It says how much water is in the air regardless of the room's
+  temperature, so it is the better value for comparing rooms.
 - The DHT sensors cannot be read faster than every 2 seconds: asked sooner,
   they hand back the previous value.
 - The published values have two decimals because a mean moves in smaller steps
@@ -528,4 +562,5 @@ Settings at the top of `src/main.cpp`:
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
 | `tools/nas.py` | Reads the history the NAS keeps, for the dashboard |
 | `tools/alerts.py` | The dashboard's alerts: limits, offline check, Windows notifications |
+| `tools/mould.py` | Mould risk of a room from its last 24 hours of humidity |
 | `tools/common.py` | Settings and the small MQTT client the tools share |

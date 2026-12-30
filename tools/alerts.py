@@ -9,7 +9,8 @@ Settings are in tools/data/alerts.json, written from the dashboard page:
 
     {"offline_minutes": 5, "notify": true,
      "limits": {"*":              {"humidity": {"max": 70}},
-                "hannah-bedroom": {"humidity": {"max": 90}}}}
+                "hannah-bedroom": {"humidity": {"max": 90}}},
+     "mould_alert": true}
 
 "*" holds the limits for every room; a room's own entry replaces single
 values of it.
@@ -29,7 +30,9 @@ LIMIT_KINDS = {
     "humidity": ("humidity", "%", 1, 1.0),
     "rssi": ("WiFi signal", "dBm", 0, 2.0),
 }
-DEFAULTS = {"offline_minutes": 5, "notify": True, "limits": {}}
+DEFAULTS = {"offline_minutes": 5, "notify": True, "limits": {}, "mould_alert": True}
+# what the log says when an alert of this kind is over
+ENDED = {"offline": "online again", "broker": "online again", "mould": "mould risk no longer high"}
 BROKER_WAIT = 90         # seconds without the broker before that is an alert
 LOG_KEEP = 500           # log lines kept
 
@@ -121,7 +124,8 @@ def clean_settings(raw, rooms):
                                       % ("all rooms" if who == "*" else who, LIMIT_KINDS[kind][0]))
             if kept:
                 limits.setdefault(who, {})[kind] = kept
-    return {"offline_minutes": minutes, "notify": bool(raw.get("notify", True)), "limits": limits}
+    return {"offline_minutes": minutes, "notify": bool(raw.get("notify", True)), "limits": limits,
+            "mould_alert": bool(raw.get("mould_alert", True))}
 
 
 class Alerts:
@@ -205,6 +209,9 @@ class Alerts:
             room = r["name"]
             if r["status"] is None:
                 continue                             # never seen: no board in this room yet
+            mould = r.get("mould")                   # from the last 24 h, so it holds while a board is offline
+            if settings["mould_alert"] and mould and mould["level"] in ("high", "very high"):
+                found[(room, "mould")] = ("mould risk %s: %s" % (mould["level"], mould["text"]), None)
             if r["status"] == "offline":
                 found[(room, "offline")] = ("offline: the board is gone from the broker", None)
                 continue                             # its values are old, no use checking them
@@ -236,8 +243,7 @@ class Alerts:
                 del self.active[key]
                 if key[1] in LIMIT_KINDS and (key[0], "offline") in found:
                     continue                      # the board went offline: its value did not come back
-                cleared.append((key[0], "online again" if key[1] in ("offline", "broker") else
-                                "%s alert ended" % LIMIT_KINDS[key[1]][0]))
+                cleared.append((key[0], ENDED.get(key[1]) or "%s alert ended" % LIMIT_KINDS[key[1]][0]))
         for room, text in raised:
             self._log(room, text, True)
         for room, text in cleared:

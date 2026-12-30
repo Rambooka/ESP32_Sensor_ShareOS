@@ -7,8 +7,9 @@ It reads along at the MQTT broker (signed in as each room from secrets.ini),
 keeps what it sees in tools/data/sensorboard.db and serves a page on
 http://localhost:8765. Graphs for day, week, month and year, with one graph per
 kind of value and every room in it. The page also has a Firmware section that
-sends new firmware to rooms over WiFi (what tools/ota.py does), and alerts
-(alerts.py): a room passes a limit set on the page, or a board goes offline.
+sends new firmware to rooms over WiFi (what tools/ota.py does), alerts
+(alerts.py): a room passes a limit set on the page, or a board goes offline,
+and a mould risk per room from its last 24 hours of humidity (mould.py).
 
 The graphs show the history the NAS keeps, when secrets.ini has a NAS account
 under [nas] (see nas.py). Without one, or while the NAS does not answer, they
@@ -33,6 +34,7 @@ import ota
 from alerts import Alerts, SettingsRefused, notify
 from common import (MiniMqtt, MqttError, SettingsError, firmware_version, load_nas, load_settings,
                     room_build)
+from mould import describe, mould_risk
 from nas import NasHistory
 
 HERE = Path(__file__).resolve().parent
@@ -68,6 +70,7 @@ class Store:
         self.stored = {}                           # (room, name) -> time of the last stored point
         self.heard = {}                            # room -> time of its last message that was not a kept one
         self.alerts = None                         # set by main(): the alerts shown with the state
+        self.mould = {}                            # room -> its mould risk (mould.py), by watch_mould()
 
     def link(self, room, text):
         with self.lock:
@@ -111,8 +114,8 @@ class Store:
                 "alerts": alerts,
                 "firmware": firmware,
                 # "build": what platformio.ini makes for the room, to compare with what the board reports
-                "rooms": [{"name": r, **self.info[r], "values": self.latest[r], "build": builds.get(r, {})}
-                          for r in self.rooms],
+                "rooms": [{"name": r, **self.info[r], "values": self.latest[r], "build": builds.get(r, {}),
+                           "mould": self.mould.get(r)} for r in self.rooms],
             }
 
     def history(self, rng, end):
@@ -282,6 +285,24 @@ def watch(store, alerts, stopping):
             print("alert check failed: %s" % e)
 
 
+def watch_mould(store, history, stopping):
+    """Works out every room's mould risk from its last 24 h of humidity, every 5 minutes."""
+    wait = 3
+    while not stopping.wait(wait):
+        wait = 300
+        try:
+            day = history.graphs("day", int(time.time()) + 1)
+            found = {}
+            for room, points in day["series"].get("humidity", {}).items():
+                if points:
+                    risk = mould_risk(points, day["step"])
+                    found[room] = {**risk, "text": describe(risk)}
+            with store.lock:
+                store.mould = found
+        except Exception as e:                  # a fault here must not end the watching
+            print("mould check failed: %s" % e)
+
+
 def make_handler(store, history, alerts, updater, port):
     # A page of another site, open in the same browser, must not be able to
     # start an update: only requests from this page itself are taken.
@@ -400,6 +421,7 @@ def main():
     alerts = Alerts(rooms, DATA, store.db, store.lock)
     store.alerts = alerts
     threading.Thread(target=watch, args=(store, alerts, stopping), daemon=True).start()
+    threading.Thread(target=watch_mould, args=(store, history, stopping), daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", args.port),
                                  make_handler(store, history, alerts, updater, args.port))
     print("Sensor dashboard on %s  (Ctrl+C stops it)" % address)

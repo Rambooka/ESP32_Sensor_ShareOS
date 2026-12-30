@@ -11,8 +11,8 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2026-12-31)
 
-- Released firmware: **v1.2.0** (tags `v1.0.0`, `v1.1.0`, `v1.2.0`).
-- Two boards are live, both S3 + AM2302, both on v1.2.0 and updated over WiFi:
+- Released firmware: **v1.3.0** (tags `v1.0.0` to `v1.3.0`).
+- Two boards are live, both S3 + AM2302, both on v1.3.0 and updated over WiFi:
 
   | Room | IP | COM port when on USB |
   | --- | --- | --- |
@@ -50,6 +50,7 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | `tools/common.py` | `load_settings()`, `load_nas()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
 | `tools/nas.py` | `NasHistory`: reads the NAS's stored history the way its SensorBoard app does |
 | `tools/alerts.py` | `Alerts`: limits per room, offline check, log, Windows notifications (`notify()`) |
+| `tools/mould.py` | `mould_risk()`: level from the hours at 70 % / 80 % humidity in the last 24 h |
 | `Dashboard.bat` | Double-click starter for the dashboard |
 | `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
@@ -209,6 +210,7 @@ Plain numbers, retained, QoS 0:
 | --- | --- |
 | `sensors/<room>/temperature` | `24.63` (°C), mean of 30 s |
 | `sensors/<room>/humidity` | `60.81` (% RH), mean of 30 s |
+| `sensors/<room>/dewpoint` | `16.52` (°C), `dewPoint()` (Magnus) of the two means; a number, so the NAS stores it and SensorBoard shows it as dew point |
 | `sensors/<room>/pressure` | `1013.25` (hPa), mean of 30 s, only with `aht20_bmp280` |
 | `sensors/<room>/rssi` | `-58` (WiFi signal, dBm), mean of 30 s, whole number |
 | `sensors/<room>/ip` | the board's IP address, published on connect; text, so the NAS ignores it |
@@ -291,6 +293,13 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   (`alerts`). Notifications are Windows toasts sent through PowerShell under
   PowerShell's own app id, so Windows lists them as "Windows PowerShell"; the
   texts go in by environment variable and are escaped there.
+- Mould risk (`tools/mould.py`): `watch_mould()` in `sensorboard.py` takes the
+  day's humidity from `History.graphs("day")` (NAS, else own recordings) every
+  5 minutes and puts `{level, hours70, hours80, covered, text}` per room into
+  `/api/state` (`mould`). Levels and thresholds are in the module's docstring
+  and the README table; keep the two in step. `mould_alert` in the alert
+  settings raises an alert at "high" and above. It is the dashboard's own
+  judgement and is not published to the broker.
 - A test copy of the dashboard shares `tools/data` with the user's running one:
   limits saved while testing land in the user's `alerts.json`, and alerts
   raised there show real notifications on their screen. Put the settings back
