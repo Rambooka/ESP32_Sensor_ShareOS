@@ -1,0 +1,201 @@
+# ESP32 room sensors for ShareOS
+
+Firmware for temperature/humidity sensors in several rooms of one house. Each
+board reads a DHT-family sensor, prints readings on serial and publishes them
+over MQTT to the Mosquitto broker on a ShareOS NAS, which stores the history.
+One code base builds a separate firmware per room.
+
+GitHub: https://github.com/Rambooka/ESP32_Sensor_ShareOS (branch `main`).
+User-facing instructions live in `README.md`; keep it in step with any change
+to wiring, settings, LED behaviour or the per-board steps.
+
+## Layout
+
+| File | Purpose |
+| --- | --- |
+| `platformio.ini` | Shared settings in `[env]`, board sections, one `[env:<room>]` per room |
+| `scripts/room_config.py` | Pre-build script: turns the room, sensor type and `secrets.ini` into `-D` defines |
+| `src/main.cpp` | The whole firmware (single file) |
+| `secrets.ini` | WiFi, broker address, one MQTT password per room. **Not in git** |
+| `secrets.example.ini` | Template for `secrets.ini` |
+| `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
+
+## Build, flash, monitor
+
+PlatformIO is installed but **not on PATH**. Use the full path:
+
+```powershell
+$pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
+& $pio run -e ray-office                               # build one room
+& $pio run -e ray-office -t upload --upload-port COM4  # flash
+& $pio device monitor -p COM4 -b 115200                # serial
+```
+
+- Always pass `-e <room>`. Plain `pio run` builds only `default_envs`
+  (`ray-office`).
+- A first build of a new board type takes minutes; later builds ~25 s. Run
+  builds with a long timeout.
+- Never run two `pio` builds of this project at the same time.
+- Each board's USB chip gets its own COM number (seen so far: COM4, COM6). List
+  ports before flashing and never assume the previous one:
+  `Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'"`.
+- **Flash only the room the user named for the board that is plugged in.** A
+  board flashed as the wrong room publishes under the wrong name.
+- To read serial without the interactive monitor, open the port with
+  `System.IO.Ports.SerialPort` (115200, `DtrEnable`/`RtsEnable` false), read for
+  20-45 s, and close it. Leaving it open blocks the next upload.
+
+There are no unit tests. Verifying a change means: build the affected rooms,
+and for behaviour changes flash a connected board and read its serial output.
+Say plainly when something was only compiled and not run on hardware.
+
+## How per-room builds work
+
+The PlatformIO environment name **is** the room: it is the MQTT user name, the
+MQTT client id, the topic segment and the device name on the NAS. Names must
+match `^[a-z][a-z0-9_-]{0,31}$` (the NAS rule; the build script enforces it).
+
+`scripts/room_config.py` runs before every build and defines:
+
+| Define | From |
+| --- | --- |
+| `DEVICE_NAME` | the environment name |
+| `SENSOR_TYPE`, `SENSOR_NAME` | `custom_sensor` in `platformio.ini` |
+| `WIFI_SSID`, `WIFI_PASSWORD` | `secrets.ini` `[wifi]` |
+| `MQTT_HOST`, `MQTT_PORT` | `secrets.ini` `[mqtt]` |
+| `MQTT_PASSWORD` | `secrets.ini` `[rooms]`, the line for this room only |
+
+The build stops with a clear message if the room has no password, the name is
+invalid or the sensor type is unknown. Each firmware carries only its own MQTT
+password, by design: the broker limits a device to `sensors/<its name>/#`, so a
+lost board gives away nothing else. Do not change this to a table of all rooms
+compiled into every firmware.
+
+### Rooms
+
+`ray-office`, `hannah-bedroom`, `master-bedroom`, `rumpus-room`,
+`spare-bedroom`, `lounge-room`. All are on the S3 board with an AM2302.
+
+To add a room: add `[env:<name>]` to `platformio.ini`, add the device on the
+NAS (Services > MQTT > Add device, kind "Sensor: own values only"), put the
+password the NAS shows into `secrets.ini` under `[rooms]`. The NAS shows a
+password once only.
+
+### Per-room options
+
+```ini
+[env:spare-bedroom]
+extends = c3_supermini     ; board, default is the S3 dev kit
+custom_sensor = dht11      ; sensor, default is am2302
+```
+
+`custom_sensor`: `am2302` (default), `dht22` (same), `dht11`.
+
+| `extends` | Board | PlatformIO board | Notes |
+| --- | --- | --- | --- |
+| none | ESP32-S3-N16R8 dev kit, 16 MB flash, 8 MB octal PSRAM | `esp32-s3-devkitc-1` | Two USB-C sockets: COM (CH343) and USB (native) |
+| `c3_supermini` | ESP32-C3 SuperMini (Jaycar XC5100), 4 MB | `esp32-c3-devkitm-1` | One USB-C, native USB |
+| `esp32_38pin` | Classic ESP32, ESP-WROOM-32, 38 pin (Surplustronics MOD0840), 4 MB | `esp32dev` | Micro USB via CP2102, no native USB |
+
+A board section must override `board`, `board_upload.flash_size`,
+`board_build.partitions` and `board_build.arduino.memory_type`, because `[env]`
+holds the S3 values (`qio_opi` only exists for the S3). `esp32_38pin` also sets
+`build_flags =` empty to drop the USB CDC flags.
+
+To add another board: add a section like those, give it an LED branch in
+`main.cpp`, document it in the README's Board type table, and test-build one
+room on every board type.
+
+## Firmware behaviour (`src/main.cpp`)
+
+- Sensor data on **GPIO 4** on every board (`DHT_PIN`). Sensor power from 3V3,
+  never 5V: the data line would sit at 5 V.
+- Reads every 2 s (`READ_INTERVAL_MS`) and prints `RH=60.8 %  T=24.6 C`.
+- Publishes every 30 s (`PUBLISH_INTERVAL_MS`). 30 s is the finest interval the
+  NAS stores, so publishing faster gains nothing.
+- The loop never blocks for long: WiFi reconnects by itself, MQTT is retried
+  every 5 s with a 3 s socket timeout. Keep new code non-blocking.
+- A failed sensor read is skipped, not published. One failed read right when
+  WiFi/MQTT connects is normal.
+- Serial: with `ARDUINO_USB_CDC_ON_BOOT=1` (S3, C3) `Serial` is native USB and
+  `Serial0` is the UART, and every line goes to both. On the classic ESP32
+  there is only `Serial` (UART). Guard any `Serial0` use with
+  `#if ARDUINO_USB_CDC_ON_BOOT`; print through `out()` / `outf()`.
+- Arduino core is 2.0.17 (platform `espressif32` 6.9.0): `neopixelWrite()`
+  drives the RGB LED, no extra library.
+
+### MQTT
+
+Plain numbers, retained, QoS 0:
+
+| Topic | Payload |
+| --- | --- |
+| `sensors/<room>/temperature` | `24.6` (°C) |
+| `sensors/<room>/humidity` | `60.8` (% RH) |
+| `sensors/<room>/status` | `online`; last will sets `offline` |
+
+`mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
+user/password, `5` not authorized.
+
+### Status LED
+
+| State | S3 (RGB, GPIO 48) | C3 (GPIO 8, active low) / ESP32 38 pin (GPIO 2, active high) |
+| --- | --- | --- |
+| No WiFi | red, slow blink | slow blink |
+| WiFi, no broker | yellow, fast blink | fast blink |
+| Connected | green, steady, dim | dark |
+| Published | blue flash | short flash |
+| Sensor did not answer | magenta flash | 1 s flash |
+
+The LED kind is chosen by chip (`CONFIG_IDF_TARGET_*`). `LED_BRIGHTNESS` 0
+turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
+
+## The NAS side (ShareOS)
+
+- Broker: Mosquitto on the NAS at 192.168.1.199:1883, no TLS, home network only.
+- ShareOS source is on this PC at `D:\Projects\NAS\ShareOS`. The parts that
+  matter here: `src/shareos-core/usr/sbin/shareos-sensors` (what counts as a
+  value, history) and `src/shareos-core/usr/sbin/shareos-mqtt` (ACLs).
+- A value is any number published below `sensors/<device>/`; the series name is
+  the rest of the topic. JSON objects of numbers and ESPHome-style
+  `.../sensor/<name>/state` topics are accepted too.
+- At most one point per series per 30 s is kept. History: single values 31 days,
+  hourly min/avg/max 25 months, daily for good.
+- Services > MQTT lists the latest values. Graphs are in the **SensorBoard** app
+  from the NAS app store.
+
+## Rules
+
+- **Secrets:** never commit `secrets.ini`, never put WiFi or MQTT passwords in
+  any tracked file, the README, a commit message or a chat reply. Before a
+  commit, check that no password string is staged. The repo is on GitHub.
+- **Git:** commit and push only when asked. Pushes go to `origin main`. If a
+  push hangs, it is waiting on a GitHub sign-in window; stop it and ask the user
+  to push.
+- **C++ brace style:** opening brace of a *function* on its own line; braces of
+  `if`, `else`, `for`, `while` stay on the same line.
+
+  ```cpp
+  static void updateLed()
+  {
+    if (x) {
+      ...
+    } else {
+      ...
+    }
+  }
+  ```
+
+- **Files the user created:** look at the content before deleting or
+  overwriting, and stop if it is not what was expected.
+- The ESP32 boards only do 2.4 GHz WiFi; the PC itself may be on a 5 GHz
+  network name, which the boards cannot join.
+- Sensor passwords were typed in from screenshots. A board that prints
+  `MQTT connect failed (state 4)` on its first run most likely has a misread
+  character; the fix is a new password for that room on the NAS.
+
+## Not yet verified on hardware
+
+- The C3 SuperMini and 38-pin ESP32 builds compile but have never run on a real
+  board (LED pin and polarity, flashing, WiFi range are assumptions).
+- No DHT11 has been read; only AM2302 sensors have been used.
