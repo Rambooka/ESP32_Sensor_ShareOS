@@ -41,6 +41,7 @@ The build target is also the device name on the NAS and the MQTT topic name.
 | GPIO 4 | AM2302 data | Set by `DHT_PIN` in `src/main.cpp` |
 | GPIO 43 (`TX`), GPIO 44 (`RX`) | Serial output on the **COM** socket | 115200 baud, also used for flashing |
 | GPIO 19, GPIO 20 | Serial output on the **USB** socket | Native USB, same text as COM |
+| GPIO 48 | Onboard RGB status LED | Set by `RGB_LED_PIN` in `src/main.cpp` |
 
 Everything else is free.
 
@@ -151,6 +152,26 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
+
+## Status LED
+
+The onboard RGB LED shows what the board is doing:
+
+| LED | Meaning |
+| --- | --- |
+| Red, blinking slowly | No WiFi |
+| Yellow, blinking quickly | WiFi connected, MQTT broker not connected |
+| Green, steady and dim | Connected to WiFi and the broker |
+| Blue flash | A reading was just published (every 30 seconds) |
+| Magenta flash | The sensor did not answer |
+
+Settings at the top of `src/main.cpp`:
+
+- `LED_BRIGHTNESS` (0–255) sets how bright the status colours are. `0` switches
+  the LED off altogether, which may suit a bedroom.
+- `RGB_LED_PIN` is 48 on most of these boards. If the LED stays dark, try 38.
+  Some boards also have an open solder jumper marked `RGB` next to the LED that
+  must be bridged before the LED works.
 
 ## Troubleshooting
 

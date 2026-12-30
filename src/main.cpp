@@ -15,6 +15,13 @@
 //   sensors/<room>/temperature   e.g. 24.6
 //   sensors/<room>/humidity      e.g. 60.8
 //   sensors/<room>/status        online / offline
+//
+// Onboard RGB LED:
+//   red, blinking slowly      no WiFi
+//   yellow, blinking quickly  WiFi up, MQTT broker not connected
+//   green, steady and dim     connected
+//   blue flash                a reading was published
+//   magenta flash             the sensor did not answer
 
 #include <Arduino.h>
 #include <DHT.h>
@@ -28,6 +35,10 @@
 #define READ_INTERVAL_MS 2000     // AM2302 can't be read faster than every 2 s
 #define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
+
+#define RGB_LED_PIN 48            // onboard WS2812; some board versions use 38
+#define LED_BRIGHTNESS 16         // 0-255; 0 switches the LED off altogether
+#define LED_FLASH_MS 200          // length of the publish / sensor-error flash
 
 DHT dht(DHT_PIN, DHT22);
 WiFiClient net;
@@ -52,6 +63,50 @@ static void outf(const char *fmt, ...) {
   vsnprintf(line, sizeof(line), fmt, args);
   va_end(args);
   out(line);
+}
+
+// ---- status LED ----
+
+static uint32_t flashUntil = 0;
+static uint8_t flashR, flashG, flashB;
+
+// Sends a colour to the LED, only when it differs from what is showing.
+static void setLed(uint8_t r, uint8_t g, uint8_t b) {
+  static uint32_t showing = 0xFFFFFFFF;
+  uint32_t colour = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
+  if (colour == showing) return;
+  showing = colour;
+  neopixelWrite(RGB_LED_PIN, r, g, b);
+}
+
+// Shows a colour for LED_FLASH_MS, then the LED goes back to the status.
+static void flashLed(bool r, bool g, bool b) {
+  flashR = r ? 255 : 0;   // flashes are at full brightness so they stand out
+  flashG = g ? 255 : 0;
+  flashB = b ? 255 : 0;
+  flashUntil = millis() + LED_FLASH_MS;
+}
+
+static void updateLed() {
+  if (LED_BRIGHTNESS == 0) return;
+  uint32_t now = millis();
+  if (flashUntil != 0) {
+    if ((int32_t)(flashUntil - now) > 0) {
+      setLed(flashR, flashG, flashB);
+      return;
+    }
+    flashUntil = 0;
+  }
+  const uint8_t on = LED_BRIGHTNESS;
+  if (WiFi.status() != WL_CONNECTED) {
+    bool lit = (now / 500) % 2 == 0;          // 1 s cycle
+    setLed(lit ? on : 0, 0, 0);
+  } else if (!mqtt.connected()) {
+    bool lit = (now / 200) % 2 == 0;          // 0.4 s cycle
+    setLed(lit ? on : 0, lit ? on : 0, 0);
+  } else {
+    setLed(0, on / 4 + 1, 0);
+  }
 }
 
 // Keeps WiFi and MQTT connected without ever blocking the sensor loop for long.
@@ -90,6 +145,7 @@ static void publishReading(float rh, float degC) {
   snprintf(value, sizeof(value), "%.1f", rh);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
   out(ok ? "  -> published to MQTT" : "  -> MQTT publish failed");
+  if (ok) flashLed(false, false, true);   // blue
 }
 
 void setup() {
@@ -97,6 +153,7 @@ void setup() {
   Serial.setTxTimeoutMs(0); // don't stall when nothing is listening on USB
   Serial0.begin(115200);    // UART0 (USB-serial chip)
   dht.begin();
+  neopixelWrite(RGB_LED_PIN, 0, 0, 0);   // off, whatever it showed before a reset
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("sensor-" DEVICE_NAME);   // name shown in the router
@@ -111,6 +168,7 @@ void setup() {
 
 void loop() {
   serviceNetwork();
+  updateLed();
 
   uint32_t now = millis();
   if (now - lastRead < READ_INTERVAL_MS) {
@@ -123,6 +181,7 @@ void loop() {
   float degC = dht.readTemperature();
   if (isnan(rh) || isnan(degC)) {
     outf("ERROR: no response from AM2302 on GPIO %d", DHT_PIN);
+    flashLed(true, false, true);   // magenta
     return;
   }
   outf("RH=%.1f %%  T=%.1f C", rh, degC);
