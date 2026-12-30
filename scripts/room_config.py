@@ -15,7 +15,7 @@ path = os.path.join(env.subst("$PROJECT_DIR"), "secrets.ini")
 # the version the firmware reports: worked out by the tools' own function, so
 # the dashboard can compare a board with what this PC would build
 sys.path.insert(0, os.path.join(env.subst("$PROJECT_DIR"), "tools"))
-from common import firmware_version  # noqa: E402
+from common import SENSOR_NAMES, firmware_version  # noqa: E402
 
 
 def fail(message):
@@ -49,14 +49,15 @@ if not password:
         "under [rooms]." % (room, room)
     )
 
-# custom_sensor in platformio.ini -> (define for the firmware, name it prints).
+# custom_sensor in platformio.ini -> define for the firmware.
 # SENSOR_DHT_TYPE is the type constant of the DHT library; the I2C module gets
-# a define of its own.
+# a define of its own. The name the firmware prints and reports is in
+# SENSOR_NAMES (tools/common.py), which the tools compare against.
 SENSORS = {
-    "am2302": (("SENSOR_DHT_TYPE", "DHT22"), "AM2302"),
-    "dht22": (("SENSOR_DHT_TYPE", "DHT22"), "DHT22"),
-    "dht11": (("SENSOR_DHT_TYPE", "DHT11"), "DHT11"),
-    "aht20_bmp280": (("SENSOR_AHT20_BMP280", 1), "AHT20+BMP280"),
+    "am2302": ("SENSOR_DHT_TYPE", "DHT22"),
+    "dht22": ("SENSOR_DHT_TYPE", "DHT22"),
+    "dht11": ("SENSOR_DHT_TYPE", "DHT11"),
+    "aht20_bmp280": ("SENSOR_AHT20_BMP280", 1),
 }
 sensor = env.GetProjectOption("custom_sensor", "am2302").strip().lower()
 if sensor not in SENSORS:
@@ -64,7 +65,7 @@ if sensor not in SENSORS:
         'Room "%s": custom_sensor = %s is not known. Use one of: %s.'
         % (room, sensor, ", ".join(sorted(SENSORS)))
     )
-sensor_define, sensor_name = SENSORS[sensor]
+sensor_define, sensor_name = SENSORS[sensor], SENSOR_NAMES[sensor]
 
 # Upload over WiFi: "--upload-port <IP address>" makes PlatformIO use espota.
 # It then needs the board's update password, which is the room's MQTT password.

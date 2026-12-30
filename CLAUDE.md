@@ -172,6 +172,8 @@ Plain numbers, retained, QoS 0:
 | `sensors/<room>/rssi` | `-58` (WiFi signal, dBm) |
 | `sensors/<room>/ip` | the board's IP address, published on connect; text, so the NAS ignores it |
 | `sensors/<room>/version` | `FW_VERSION`, published on connect; text. Must never look like a plain number, or the NAS stores it as a value |
+| `sensors/<room>/board` | `CHIP_NAME` (`ESP32-S3`, `ESP32-C3`, `ESP32`, `ESP8266`), on connect; text |
+| `sensors/<room>/sensor_type` | `SENSOR_NAME` (`AM2302`, `DHT22`, `DHT11`, `AHT20+BMP280`), on connect; text |
 | `sensors/<room>/status` | `online`; last will sets `offline` |
 
 `mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
@@ -240,6 +242,17 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   of the palette in the page's CSS), never its rank among the visible lines.
 - To look at the dashboard, start `sensorboard` from `.claude/launch.json` in
   the Browser pane.
+
+## Update safety check
+
+`update_room()` in `tools/ota.py` compares the board's retained `board` and
+`sensor_type` with `room_build(room)` (`tools/common.py`, parsed from
+`platformio.ini`) before building: another chip is always refused, another
+sensor type needs `force` (`--force`, or the dashboard's second confirm, sent
+as `force: [rooms]` in `POST /api/ota`). Boards that report neither are not
+checked. Three tables must stay in step when a board or sensor is added:
+`CHIP_NAME` in `main.cpp`, `CHIP_OF_BOARD` and `SENSOR_NAMES` in
+`tools/common.py` (the build script takes the sensor name from there).
 
 ## Firmware version
 

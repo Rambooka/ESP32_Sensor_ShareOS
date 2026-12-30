@@ -65,6 +65,57 @@ def load_nas():
     }
 
 
+# custom_sensor in platformio.ini -> the name the firmware prints and reports
+SENSOR_NAMES = {"am2302": "AM2302", "dht22": "DHT22", "dht11": "DHT11", "aht20_bmp280": "AHT20+BMP280"}
+
+# board in platformio.ini -> the chip name the firmware reports (CHIP_NAME in main.cpp)
+CHIP_OF_BOARD = {
+    "esp32-s3-devkitc-1": "ESP32-S3",
+    "esp32-c3-devkitm-1": "ESP32-C3",
+    "esp32dev": "ESP32",
+    "nodemcuv2": "ESP8266",
+}
+
+
+def room_build(room):
+    """What platformio.ini builds for a room: {"board": chip name, "sensor_type": sensor name}.
+
+    A value is None when platformio.ini names something this table does not know.
+    """
+    cfg = configparser.ConfigParser(interpolation=None, strict=False)
+    cfg.read(ROOT / "platformio.ini", encoding="utf-8")
+
+    def option(name):
+        section, seen = "env:" + room, set()
+        while section and section not in seen and cfg.has_section(section):
+            seen.add(section)
+            if cfg.has_option(section, name):
+                return cfg.get(section, name).split(";")[0].strip()
+            section = cfg.get(section, "extends", fallback="").split(";")[0].strip()
+        return cfg.get("env", name, fallback="").split(";")[0].strip()
+
+    return {
+        "board": CHIP_OF_BOARD.get(option("board")),
+        "sensor_type": SENSOR_NAMES.get((option("custom_sensor") or "am2302").lower()),
+    }
+
+
+def build_mismatch(reported, room):
+    """Compares what a board says it is with what would be built for its room.
+
+    reported: the board's retained values (or the dashboard's info for it).
+    Returns (chip, sensor): each None when it fits or cannot be compared, else
+    (what the board has, what the firmware is built for).
+    """
+    want = room_build(room)
+
+    def differs(key):
+        have = reported.get(key)
+        return (have, want[key]) if have and want[key] and have != want[key] else None
+
+    return differs("board"), differs("sensor_type")
+
+
 # what goes into a firmware: a change anywhere else leaves the version alone
 FIRMWARE_PATHS = ["src", "scripts", "platformio.ini"]
 

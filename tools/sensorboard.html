@@ -413,18 +413,28 @@ function drawFirmware() {
   const table = $("ota-rooms");
   table.replaceChildren();
   const hr = el("tr");
-  for (const c of ["Room", "Status", "IP address", "WiFi signal", "Firmware", ""]) hr.append(el("th", {}, c));
+  for (const c of ["Room", "Status", "IP address", "WiFi signal", "Board", "Sensor", "Firmware", ""]) hr.append(el("th", {}, c));
   $("fw-pc").textContent = `this PC builds ${lastState.firmware}`;
   table.append(hr);
   let ready = 0;
   for (const r of lastState.rooms) {
-    const can = r.link === "ok" && r.status === "online" && !!r.ip;
+    const fits = !(r.board && r.build && r.build.board && r.board !== r.build.board);
+    const can = r.link === "ok" && r.status === "online" && !!r.ip && fits;
     if (can) ready++;
     const why = can ? "" : r.status !== "online" ? "The board is not online"
+      : !fits ? `The board is an ${r.board}, but platformio.ini builds this room for an ${r.build.board}`
       : "This board's firmware is too old to update over WiFi; flash it once over USB";
     const tr = el("tr");
     tr.append(el("td", {}, r.name), el("td", {}, r.link !== "ok" ? r.link : r.status || "never seen"),
       el("td", {}, r.ip || "–"), el("td", {}, r.values.rssi ? `${fmt(r.values.rssi[0], 0)} dBm` : "–"));
+    // boards with firmware from before v1.1 do not say what they are
+    const b = r.build || {};
+    const chipWrong = r.board && b.board && r.board !== b.board;
+    const sensorNew = r.sensor_type && b.sensor_type && r.sensor_type !== b.sensor_type;
+    const bd = el("td", {}, r.board || "–"), sd = el("td", {}, r.sensor_type || "–");
+    if (chipWrong) bd.append(el("span", { class: "fw-old" }, `  platformio.ini says ${b.board}`));
+    if (sensorNew) sd.append(el("span", { class: "fw-old" }, `  update changes it to ${b.sensor_type}`));
+    tr.append(bd, sd);
     // the board's version, and in words whether it is what this PC would send
     const fw = el("td", {}, r.version || (r.status ? "not reported" : "–"));
     if (r.status && r.version !== lastState.firmware) fw.append(el("span", { class: "fw-old" }, "  update available"));
@@ -450,8 +460,16 @@ function drawFirmware() {
 
 async function startOta(names) {
   if (!confirm(`Build and send new firmware over WiFi to: ${names.join(", ")}?\n\nEach board restarts when it is done.`)) return;
+  // a firmware for another sensor type is only sent after a second, explicit yes for that room
+  const force = [];
+  for (const r of lastState.rooms) {
+    if (!names.includes(r.name) || !r.sensor_type || !r.build.sensor_type || r.sensor_type === r.build.sensor_type) continue;
+    if (confirm(`${r.name} now runs firmware for the ${r.sensor_type} sensor. platformio.ini builds it for the ${r.build.sensor_type}.\n\nOK: the sensor was changed, send the new firmware.\nCancel: leave ${r.name} out.`)) force.push(r.name);
+    else names = names.filter((n) => n !== r.name);
+  }
+  if (!names.length) return;
   const answer = await (await fetch("/api/ota", { method: "POST",
-    headers: { "Content-Type": "application/json", "X-Sensorboard": "1" }, body: JSON.stringify({ rooms: names }) })).json();
+    headers: { "Content-Type": "application/json", "X-Sensorboard": "1" }, body: JSON.stringify({ rooms: names, force }) })).json();
   if (answer.error) alert("Not started: " + answer.error);
   loadOta();
 }
@@ -462,7 +480,8 @@ async function loadOta() {
   if (otaState.running) setTimeout(loadOta, 1500);
 }
 
-$("ota-all").onclick = () => startOta(lastState.rooms.filter((r) => r.link === "ok" && r.status === "online" && r.ip).map((r) => r.name));
+$("ota-all").onclick = () => startOta(lastState.rooms.filter((r) => r.link === "ok" && r.status === "online" && r.ip
+  && !(r.board && r.build.board && r.board !== r.build.board)).map((r) => r.name));
 
 /* ---------- loading ---------- */
 

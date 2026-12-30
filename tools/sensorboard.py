@@ -29,7 +29,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import ota
-from common import MiniMqtt, MqttError, SettingsError, firmware_version, load_nas, load_settings
+from common import (MiniMqtt, MqttError, SettingsError, firmware_version, load_nas, load_settings,
+                    room_build)
 from nas import NasHistory
 
 HERE = Path(__file__).resolve().parent
@@ -59,8 +60,9 @@ class Store:
         self.db.commit()
         self.rooms = list(rooms)
         self.latest = {r: {} for r in rooms}      # room -> name -> [value, time]
-        self.info = {r: {"status": None, "ip": None, "version": None, "link": "connecting"} for r in rooms}
-        self.built = (0, "dev")                    # (when asked, the version this PC would build)
+        self.info = {r: {"status": None, "ip": None, "version": None, "board": None, "sensor_type": None,
+                         "link": "connecting"} for r in rooms}
+        self.built = (0, "dev", {})                # (when asked, version this PC would build, per room what)
         self.stored = {}                           # (room, name) -> time of the last stored point
 
     def link(self, room, text):
@@ -70,7 +72,7 @@ class Store:
     def message(self, room, name, payload, retained):
         now = int(time.time())
         with self.lock:
-            if name in ("status", "ip", "version"):
+            if name in ("status", "ip", "version", "board", "sensor_type"):
                 self.info[room][name] = payload
                 return
             try:
@@ -91,16 +93,18 @@ class Store:
     def firmware(self):
         """The version this PC would build; git is asked at most every 30 s."""
         if time.time() - self.built[0] > 30:
-            self.built = (time.time(), firmware_version())
-        return self.built[1]
+            self.built = (time.time(), firmware_version(), {r: room_build(r) for r in self.rooms})
+        return self.built[1], self.built[2]
 
     def state(self):
-        firmware = self.firmware()
+        firmware, builds = self.firmware()
         with self.lock:
             return {
                 "now": int(time.time()),
                 "firmware": firmware,
-                "rooms": [{"name": r, **self.info[r], "values": self.latest[r]} for r in self.rooms],
+                # "build": what platformio.ini makes for the room, to compare with what the board reports
+                "rooms": [{"name": r, **self.info[r], "values": self.latest[r], "build": builds.get(r, {})}
+                          for r in self.rooms],
             }
 
     def history(self, rng, end):
@@ -196,8 +200,8 @@ class Updater:
         with self.lock:
             return {"running": self.running, "log": list(self.log), "results": dict(self.results)}
 
-    def start(self, names):
-        """None if the run started, otherwise why not."""
+    def start(self, names, force=()):
+        """None if the run started, otherwise why not. force: rooms whose sensor type may change."""
         names = [n for n in names if n in self.rooms]
         if not names:
             return "no known room given"
@@ -208,18 +212,19 @@ class Updater:
             if self.running:
                 return "an update is already running"
             self.running, self.log, self.results = True, [], {}
-        threading.Thread(target=self._run, args=(pio, names), daemon=True).start()
+        threading.Thread(target=self._run, args=(pio, names, set(force)), daemon=True).start()
         return None
 
     def _say(self, text):
         with self.lock:
             self.log.append(text)
 
-    def _run(self, pio, names):
+    def _run(self, pio, names, force):
         try:
             for name in names:
                 try:
-                    ok = ota.update_room(pio, self.host, self.port, name, self.rooms[name], say=self._say)
+                    ok = ota.update_room(pio, self.host, self.port, name, self.rooms[name], say=self._say,
+                                         force=name in force)
                 except Exception as e:          # keep going with the other rooms
                     self._say("    FAILED: %s" % e)
                     ok = False
@@ -271,10 +276,11 @@ def make_handler(store, history, updater, port):
             try:
                 body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or 0) or b"{}")
                 names = [str(n) for n in body.get("rooms", [])]
-            except (ValueError, AttributeError):
+                force = [str(n) for n in body.get("force", [])]
+            except (ValueError, AttributeError, TypeError):
                 self.send_error(400)
                 return
-            self.reply(json.dumps({"error": updater.start(names)}), "application/json")
+            self.reply(json.dumps({"error": updater.start(names, force)}), "application/json")
 
         def reply(self, body, kind, extra=None):
             data = body if isinstance(body, bytes) else body.encode("utf-8")

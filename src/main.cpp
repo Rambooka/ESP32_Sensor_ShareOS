@@ -25,6 +25,8 @@
 //   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
 //   sensors/<room>/ip            the board's IP address (text; the NAS ignores it)
 //   sensors/<room>/version       the firmware version, e.g. v1.0.0 (text as well)
+//   sensors/<room>/board         the chip, e.g. ESP32-S3 (text)
+//   sensors/<room>/sensor_type   the sensor, e.g. AM2302 (text)
 //
 // New firmware can be sent over WiFi (pio run -e <room> -t upload --upload-port
 // <IP address>); the password for it is the room's MQTT password.
@@ -63,17 +65,21 @@
 #define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
 
-// Status LED, by the chip the room is built for
+// Status LED and the name the board reports, by the chip the room is built for
 #if defined(ESP8266)
+#define CHIP_NAME "ESP8266"
 #define PLAIN_LED_PIN 2           // NodeMCU (pin D4): one blue LED, lit when the pin is low
 #define PLAIN_LED_ON LOW
 #elif CONFIG_IDF_TARGET_ESP32C3
+#define CHIP_NAME "ESP32-C3"
 #define PLAIN_LED_PIN 8           // C3 SuperMini: one blue LED, lit when the pin is low
 #define PLAIN_LED_ON LOW
 #elif CONFIG_IDF_TARGET_ESP32
+#define CHIP_NAME "ESP32"
 #define PLAIN_LED_PIN 2           // 38-pin ESP32 board: one blue LED, lit when the pin is high
 #define PLAIN_LED_ON HIGH
 #else
+#define CHIP_NAME "ESP32-S3"
 #define RGB_LED_PIN 48            // S3 dev kit: WS2812; some board versions use 38
 #endif
 #define LED_BRIGHTNESS 16         // 0-255 (RGB LED only); 0 switches the LED off altogether
@@ -281,6 +287,8 @@ static void serviceNetwork()
     // where to send a firmware update to (tools/ota.py reads this)
     mqtt.publish(MQTT_TOPIC_PREFIX "/ip", WiFi.localIP().toString().c_str(), true);
     mqtt.publish(MQTT_TOPIC_PREFIX "/version", FW_VERSION, true);
+    mqtt.publish(MQTT_TOPIC_PREFIX "/board", CHIP_NAME, true);
+    mqtt.publish(MQTT_TOPIC_PREFIX "/sensor_type", SENSOR_NAME, true);
     outf("MQTT connected to %s:%d", MQTT_HOST, MQTT_PORT);
   } else {
     // -2: broker not reachable, 4: bad user/password, 5: not authorized

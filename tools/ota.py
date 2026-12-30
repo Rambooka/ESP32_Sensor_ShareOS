@@ -17,7 +17,8 @@ import sys
 import time
 from pathlib import Path
 
-from common import ROOT, MiniMqtt, MqttError, SettingsError, firmware_version, load_settings, read_room
+from common import (ROOT, MiniMqtt, MqttError, SettingsError, build_mismatch, firmware_version, load_settings,
+                    read_room)
 
 
 def find_pio():
@@ -44,7 +45,8 @@ def room_state(host, port, room, password):
 
 def show_list(host, port, rooms):
     print("This PC builds firmware %s" % firmware_version())
-    print("%-18s %-9s %-16s %-9s %-18s %s" % ("ROOM", "STATUS", "IP", "WIFI", "FIRMWARE", "LAST VALUES"))
+    print("%-18s %-9s %-16s %-9s %-10s %-13s %-18s %s"
+          % ("ROOM", "STATUS", "IP", "WIFI", "BOARD", "SENSOR", "FIRMWARE", "LAST VALUES"))
     for room, password in rooms.items():
         v, error = room_state(host, port, room, password)
         if error:
@@ -52,8 +54,9 @@ def show_list(host, port, rooms):
             continue
         last = "  ".join("%s=%s" % (k, v[k]) for k in ("temperature", "humidity", "pressure") if k in v)
         rssi = v["rssi"] + " dBm" if "rssi" in v else "-"
-        print("%-18s %-9s %-16s %-9s %-18s %s" % (room, v.get("status", "never seen"), v.get("ip", "-"), rssi,
-                                                  v.get("version", "-"), last))
+        print("%-18s %-9s %-16s %-9s %-10s %-13s %-18s %s"
+              % (room, v.get("status", "never seen"), v.get("ip", "-"), rssi, v.get("board", "-"),
+                 v.get("sensor_type", "-"), v.get("version", "-"), last))
 
 
 def wait_online(host, port, room, password, seconds=90):
@@ -98,18 +101,39 @@ def upload(pio, room, ip, password, say=print):
     return proc.wait() == 0
 
 
-def update_room(pio, host, port, room, password, ip=None, say=print):
+def update_room(pio, host, port, room, password, ip=None, say=print, force=False):
     """Sends the room's firmware over WiFi; True if the board came back online.
 
     say(text) gets every line of progress: print on the command line, the
     dashboard collects them for its page.
+
+    Before anything is sent, what the board reports about itself is compared
+    with what platformio.ini builds for the room: firmware for another chip is
+    never sent, firmware for another sensor type only with force.
     """
     say("%s:" % room)
-    if not ip:
-        v, error = room_state(host, port, room, password)
-        if error:
+    v, error = room_state(host, port, room, password)
+    if error:
+        if not ip:
             say("    skipped, %s" % error)
             return False
+        v = {}
+    chip, sensor = build_mismatch(v, room)
+    if chip:
+        say("    NOT sent: the board is an %s, but platformio.ini builds %s for an %s." % (chip[0], room, chip[1]))
+        say("    Set the right board for this room in platformio.ini (extends = ...).")
+        return False
+    if sensor and not force:
+        say("    NOT sent: the board runs firmware for the %s sensor, platformio.ini builds %s for the %s."
+            % (sensor[0], room, sensor[1]))
+        say("    If the sensor was changed and this is intended, update with --force (dashboard: confirm")
+        say("    the change). Otherwise correct custom_sensor for this room in platformio.ini.")
+        return False
+    if sensor:
+        say("    sensor type changes from %s to %s, as asked" % sensor)
+    if v and not v.get("board"):
+        say("    note: this board's firmware does not say what it is yet, so chip and sensor were not checked")
+    if not ip:
         if v.get("status") != "online":
             say("    skipped, the board is %s" % v.get("status", "not known to the broker yet"))
             return False
@@ -142,6 +166,8 @@ def main():
     parser.add_argument("--all", action="store_true", help="every room that is online")
     parser.add_argument("--list", action="store_true", help="show the rooms and stop")
     parser.add_argument("--ip", help="send to this address (one room only)")
+    parser.add_argument("--force", action="store_true",
+                        help="send even if the board reports another sensor type than platformio.ini builds")
     args = parser.parse_args()
 
     try:
@@ -165,7 +191,7 @@ def main():
     pio = find_pio()
     if not pio:
         sys.exit("PlatformIO (pio) was not found. Install it, or add it to PATH.")
-    results = {n: update_room(pio, host, port, n, rooms[n], args.ip) for n in names}
+    results = {n: update_room(pio, host, port, n, rooms[n], args.ip, force=args.force) for n in names}
     if len(results) > 1:
         print()
         for name, ok in results.items():

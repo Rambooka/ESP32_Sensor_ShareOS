@@ -178,6 +178,16 @@ reports back online.
 
 - A board only accepts an update with its own room's password (the MQTT password
   from `secrets.ini`), so firmware for one room cannot land on another.
+- Before sending, the tool compares what the board reports about itself with
+  what `platformio.ini` builds for its room:
+  - **Another chip** (the board says `ESP32-S3`, the room is set to
+    `c3_supermini`): nothing is sent. Correct `extends` for the room.
+  - **Another sensor type** (the board runs `AM2302` firmware, the room is set
+    to `aht20_bmp280`): nothing is sent unless you say it is intended, with
+    `python tools/ota.py <room> --force` or the second question the dashboard
+    asks. That is the normal route after swapping a room's sensor.
+  - A board with firmware older than v1.1.0 does not report these, so it
+    cannot be checked; the tool says so and sends.
 - The first time, Windows may ask whether to let Python through the firewall.
   Allow it on private networks, or the upload stops with "No response from
   device".
@@ -238,9 +248,10 @@ of the one already running.
   hide or show its line. With one room shown, the band is lowest to highest.
 - **Table** under each graph on request: lowest, mean, highest and latest.
 - **CSV** downloads the recorded values of the period shown.
-- **Firmware**: each board's firmware version, whether it is the one this PC
-  would send ("current" or "update available"), and buttons to update one room
-  or all online rooms over WiFi, with the progress shown on the page.
+- **Firmware**: each board's chip, sensor type and firmware version, whether
+  that version is the one this PC would send ("current" or "update
+  available"), and buttons to update one room or all online rooms over WiFi,
+  with the progress shown on the page.
 
 **Where the graphs get their history.** Without further setup, the graphs show
 only what this program recorded while it was running (kept in
@@ -400,6 +411,8 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
 | `sensors/<room>/ip` | the board's IP address (text; the NAS does not store it) |
 | `sensors/<room>/version` | the firmware version, for example `v1.0.0` (text as well) |
+| `sensors/<room>/board` | the chip: `ESP32-S3`, `ESP32-C3`, `ESP32` or `ESP8266` (text) |
+| `sensors/<room>/sensor_type` | the sensor the firmware is built for, for example `AM2302` (text) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
