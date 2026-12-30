@@ -1,6 +1,8 @@
-// AM2302 (DHT22) temperature / humidity sensor -> serial + MQTT
+// AM2302 (DHT22) or DHT11 temperature / humidity sensor -> serial + MQTT
 //
-// Wiring:
+// Which sensor a room has is set per room in platformio.ini (custom_sensor).
+//
+// Wiring (AM2302; a DHT11 module has just signal, + and -):
 //   AM2302 pin 1 (VCC)  -> 3V3   (not 5V: the data line would then sit at 5 V)
 //   AM2302 pin 2 (DATA) -> GPIO 4, plus a 4.7k-10k pull-up from DATA to 3V3
 //                          (breakout-board modules already have the pull-up)
@@ -8,7 +10,7 @@
 //   AM2302 pin 4 (GND)  -> GND
 //
 // One code base for every room: the room is the PlatformIO environment that is
-// built (pio run -e kitchen -t upload). scripts/room_config.py turns it and the
+// built (pio run -e lounge-room -t upload). scripts/room_config.py turns it and the
 // credentials in secrets.ini into the defines DEVICE_NAME, WIFI_*, MQTT_*.
 //
 // MQTT topics (plain numbers, retained), as the ShareOS sensor history expects:
@@ -16,12 +18,12 @@
 //   sensors/<room>/humidity      e.g. 60.8
 //   sensors/<room>/status        online / offline
 //
-// Onboard RGB LED:
-//   red, blinking slowly      no WiFi
-//   yellow, blinking quickly  WiFi up, MQTT broker not connected
-//   green, steady and dim     connected
-//   blue flash                a reading was published
-//   magenta flash             the sensor did not answer
+// Onboard LED, RGB on the S3 dev kit / single blue LED on the C3 SuperMini:
+//   red, blinking slowly      / slow blink     no WiFi
+//   yellow, blinking quickly  / fast blink     WiFi up, MQTT broker not connected
+//   green, steady and dim     / dark           connected
+//   blue flash                / short flash    a reading was published
+//   magenta flash             / 1 s flash      the sensor did not answer
 
 #include <Arduino.h>
 #include <DHT.h>
@@ -32,15 +34,21 @@
 #define MQTT_TOPIC_PREFIX "sensors/" DEVICE_NAME
 
 #define DHT_PIN 4                 // change this if you wire DATA to another GPIO
-#define READ_INTERVAL_MS 2000     // AM2302 can't be read faster than every 2 s
+#define READ_INTERVAL_MS 2000     // the sensors can't be read faster than every 2 s
 #define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
 
-#define RGB_LED_PIN 48            // onboard WS2812; some board versions use 38
-#define LED_BRIGHTNESS 16         // 0-255; 0 switches the LED off altogether
+// Status LED, by the chip the room is built for
+#if CONFIG_IDF_TARGET_ESP32C3
+#define PLAIN_LED_PIN 8           // C3 SuperMini: one blue LED, lit when the pin is low
+#define PLAIN_LED_ON LOW
+#else
+#define RGB_LED_PIN 48            // S3 dev kit: WS2812; some board versions use 38
+#endif
+#define LED_BRIGHTNESS 16         // 0-255 (RGB LED only); 0 switches the LED off altogether
 #define LED_FLASH_MS 200          // length of the publish / sensor-error flash
 
-DHT dht(DHT_PIN, DHT22);
+DHT dht(DHT_PIN, SENSOR_TYPE);   // custom_sensor in platformio.ini
 WiFiClient net;
 PubSubClient mqtt(net);
 
@@ -73,22 +81,27 @@ static uint32_t flashUntil = 0;
 static uint8_t flashR, flashG, flashB;
 
 // Sends a colour to the LED, only when it differs from what is showing.
+// A plain LED has no colours: it is lit for any colour and dark for black.
 static void setLed(uint8_t r, uint8_t g, uint8_t b)
 {
   static uint32_t showing = 0xFFFFFFFF;
   uint32_t colour = ((uint32_t)r << 16) | ((uint32_t)g << 8) | b;
   if (colour == showing) return;
   showing = colour;
+#ifdef RGB_LED_PIN
   neopixelWrite(RGB_LED_PIN, r, g, b);
+#else
+  digitalWrite(PLAIN_LED_PIN, colour ? PLAIN_LED_ON : !PLAIN_LED_ON);
+#endif
 }
 
-// Shows a colour for LED_FLASH_MS, then the LED goes back to the status.
-static void flashLed(bool r, bool g, bool b)
+// Shows a colour for a moment, then the LED goes back to the status.
+static void flashLed(bool r, bool g, bool b, uint32_t ms)
 {
   flashR = r ? 255 : 0;   // flashes are at full brightness so they stand out
   flashG = g ? 255 : 0;
   flashB = b ? 255 : 0;
-  flashUntil = millis() + LED_FLASH_MS;
+  flashUntil = millis() + ms;
 }
 
 static void updateLed()
@@ -110,7 +123,11 @@ static void updateLed()
     bool lit = (now / 200) % 2 == 0;          // 0.4 s cycle
     setLed(lit ? on : 0, lit ? on : 0, 0);
   } else {
+#ifdef RGB_LED_PIN
     setLed(0, on / 4 + 1, 0);
+#else
+    setLed(0, 0, 0);   // plain LED: dark while connected, so the flashes show
+#endif
   }
 }
 
@@ -152,7 +169,7 @@ static void publishReading(float rh, float degC)
   snprintf(value, sizeof(value), "%.1f", rh);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
   out(ok ? "  -> published to MQTT" : "  -> MQTT publish failed");
-  if (ok) flashLed(false, false, true);   // blue
+  if (ok) flashLed(false, false, true, LED_FLASH_MS);   // blue
 }
 
 void setup()
@@ -161,7 +178,10 @@ void setup()
   Serial.setTxTimeoutMs(0); // don't stall when nothing is listening on USB
   Serial0.begin(115200);    // UART0 (USB-serial chip)
   dht.begin();
-  neopixelWrite(RGB_LED_PIN, 0, 0, 0);   // off, whatever it showed before a reset
+#ifdef PLAIN_LED_PIN
+  pinMode(PLAIN_LED_PIN, OUTPUT);
+#endif
+  setLed(0, 0, 0);          // off, whatever it showed before a reset
 
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("sensor-" DEVICE_NAME);   // name shown in the router
@@ -171,7 +191,7 @@ void setup()
   mqtt.setSocketTimeout(3);
 
   delay(2000);              // sensor needs time to settle after power-up
-  outf("AM2302 sensor \"%s\" ready, joining WiFi \"%s\"", DEVICE_NAME, WIFI_SSID);
+  outf(SENSOR_NAME " sensor \"%s\" ready, joining WiFi \"%s\"", DEVICE_NAME, WIFI_SSID);
 }
 
 void loop()
@@ -189,8 +209,9 @@ void loop()
   float rh = dht.readHumidity();
   float degC = dht.readTemperature();
   if (isnan(rh) || isnan(degC)) {
-    outf("ERROR: no response from AM2302 on GPIO %d", DHT_PIN);
-    flashLed(true, false, true);   // magenta
+    outf("ERROR: no response from " SENSOR_NAME " on GPIO %d", DHT_PIN);
+    // magenta; on a plain LED a longer flash, to tell it from a publish
+    flashLed(true, false, true, LED_FLASH_MS * 5);
     return;
   }
   outf("RH=%.1f %%  T=%.1f C", rh, degC);

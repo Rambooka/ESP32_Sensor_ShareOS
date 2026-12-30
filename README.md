@@ -1,7 +1,8 @@
 # ESP32 room sensors for ShareOS
 
 Temperature and humidity sensors for several rooms, built from one code base.
-Each board is an ESP32-S3 dev kit with an AM2302 (DHT22) sensor. It joins WiFi
+Each board is an ESP32-S3 dev kit or an ESP32-C3 SuperMini, with an AM2302
+(DHT22) or DHT11 sensor. It joins WiFi
 and publishes its readings over MQTT to the Mosquitto broker on a
 [ShareOS](https://github.com/UniqueDroid/ShareOS) NAS, which keeps the history.
 
@@ -20,8 +21,9 @@ The build target is also the device name on the NAS and the MQTT topic name.
 
 ## Hardware
 
-- ESP32-S3-N16R8 dev kit (DevKitC-1 style, two USB-C sockets marked COM and USB)
-- AM2302 / DHT22 sensor
+- ESP32-S3-N16R8 dev kit (DevKitC-1 style, two USB-C sockets marked COM and USB),
+  or an ESP32-C3 SuperMini (see [Board type](#board-type))
+- AM2302 / DHT22 sensor, or a DHT11 module (see [Sensor type](#sensor-type))
 
 ### Sensor wiring
 
@@ -32,13 +34,21 @@ The build target is also the device name on the NAS and the MQTT topic name.
 | 3 | not connected | Unused on the AM2302 |
 | 4 GND | GND | Ground |
 
+A DHT11 module (for example Jaycar XC4520) has three pins and its own pull-up:
+
+| DHT11 module pin | Wire to ESP32-S3 pin |
+| --- | --- |
+| `S` (signal) | GPIO 4 |
+| middle pin (+) | 3V3 |
+| `-` | GND |
+
 ### Pins the firmware uses
 
 | ESP32-S3 pin | Used for | Notes |
 | --- | --- | --- |
 | 3V3 | Power to the sensor | |
 | GND | Ground to the sensor | |
-| GPIO 4 | AM2302 data | Set by `DHT_PIN` in `src/main.cpp` |
+| GPIO 4 | Sensor data | Set by `DHT_PIN` in `src/main.cpp` |
 | GPIO 43 (`TX`), GPIO 44 (`RX`) | Serial output on the **COM** socket | 115200 baud, also used for flashing |
 | GPIO 19, GPIO 20 | Serial output on the **USB** socket | Native USB, same text as COM |
 | GPIO 48 | Onboard RGB status LED | Set by `RGB_LED_PIN` in `src/main.cpp` |
@@ -131,6 +141,52 @@ Everything else is free.
 After that the board only needs USB power. It reconnects by itself after a power
 cut or a WiFi dropout.
 
+## Board type
+
+Every room is built for the ESP32-S3 dev kit unless told otherwise. For a room
+on an ESP32-C3 SuperMini (for example Jaycar XC5100), add an `extends` line
+below that room in `platformio.ini`:
+
+```ini
+[env:spare-bedroom]
+extends = c3_supermini
+```
+
+Both lines can be combined with `custom_sensor` for a room.
+
+Differences on the C3 SuperMini:
+
+| | ESP32-S3 dev kit | ESP32-C3 SuperMini |
+| --- | --- | --- |
+| Sensor data pin | GPIO 4 | GPIO 4 (next to the `3.3` pin) |
+| Sensor power | 3V3 and GND | `3.3` and `G` |
+| USB sockets | COM and USB | one, used for flashing and serial |
+| Status LED | RGB, GPIO 48 | single blue LED, GPIO 8 |
+| Pins to avoid for the sensor | see the table above | 2, 8, 9 (strapping), 18, 19 (USB), 20, 21 (serial) |
+
+If flashing a C3 SuperMini fails to connect, hold its `BOOT` button while
+plugging in the USB cable, flash, then press `RST`.
+
+## Sensor type
+
+Every room is built for an AM2302 unless told otherwise. For a room with a
+different sensor, add a `custom_sensor` line below that room in
+`platformio.ini`:
+
+```ini
+[env:spare-bedroom]
+custom_sensor = dht11
+```
+
+| `custom_sensor` | Sensor | Accuracy |
+| --- | --- | --- |
+| `am2302` (default) or `dht22` | AM2302 / DHT22 | ±0.5 °C, ±2–5 % RH, 0–100 % RH |
+| `dht11` | DHT11 | ±2 °C, ±5 % RH, 20–80 % RH |
+
+Then flash the room again. A board built for the wrong sensor type prints
+nonsense values or read errors. The first serial line names the type the board
+was built for, e.g. `DHT11 sensor "spare-bedroom" ready`.
+
 ## Adding another room
 
 1. Add a line `[env:new-room]` at the bottom of `platformio.ini`.
@@ -165,10 +221,22 @@ The onboard RGB LED shows what the board is doing:
 | Blue flash | A reading was just published (every 30 seconds) |
 | Magenta flash | The sensor did not answer |
 
+The ESP32-C3 SuperMini has one blue LED and no colours, so it shows the same
+states as patterns:
+
+| LED | Meaning |
+| --- | --- |
+| Slow blink (1 per second) | No WiFi |
+| Fast blink | WiFi connected, MQTT broker not connected |
+| Dark | Connected to WiFi and the broker |
+| Short flash | A reading was just published (every 30 seconds) |
+| Long flash (1 second) | The sensor did not answer |
+
 Settings at the top of `src/main.cpp`:
 
-- `LED_BRIGHTNESS` (0–255) sets how bright the status colours are. `0` switches
-  the LED off altogether, which may suit a bedroom.
+- `LED_BRIGHTNESS` (0–255) sets how bright the status colours are on the RGB
+  LED. `0` switches the LED off altogether on either board, which may suit a
+  bedroom.
 - `RGB_LED_PIN` is 48 on most of these boards. If the LED stays dark, try 38.
   Some boards also have an open solder jumper marked `RGB` next to the LED that
   must be bridged before the LED works.
@@ -177,7 +245,7 @@ Settings at the top of `src/main.cpp`:
 
 | Serial output | Meaning |
 | --- | --- |
-| `ERROR: no response from AM2302 on GPIO 4` | Sensor wiring, missing pull-up, or wrong pin. A single one now and then is harmless; that reading is skipped. |
+| `ERROR: no response from AM2302 on GPIO 4` | Sensor wiring, missing pull-up, wrong pin, or wrong `custom_sensor` for that room. A single one now and then is harmless; that reading is skipped. |
 | Never prints `WiFi connected` | Wrong WiFi name or password, or a 5 GHz-only network. |
 | `MQTT connect failed (state -2)` | Broker not reachable: check it is switched on and saved on the NAS, and the address in `secrets.ini`. |
 | `MQTT connect failed (state 4)` or `(state 5)` | Wrong password, or the device name on the NAS does not match the build target. |
@@ -187,7 +255,7 @@ Settings at the top of `src/main.cpp`:
 
 | File | Purpose |
 | --- | --- |
-| `platformio.ini` | Board settings shared by all rooms, and one `[env:<room>]` line per room |
+| `platformio.ini` | Settings shared by all rooms, one `[env:<room>]` line per room, and each room's board and sensor type |
 | `secrets.ini` | WiFi, broker address and one MQTT password per room (not in git) |
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `scripts/room_config.py` | Passes the chosen room's settings into the build, so a board only carries its own password |
