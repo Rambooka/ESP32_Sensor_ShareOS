@@ -1,7 +1,7 @@
-# ESP32 room sensors for ShareOS
+# ESP32 / ESP8266 room sensors for ShareOS
 
 Firmware for temperature/humidity sensors in several rooms of one house. Each
-board reads a DHT-family sensor, prints readings on serial and publishes them
+board reads a DHT-family or AHT20+BMP280 sensor, prints readings on serial and publishes them
 over MQTT to the Mosquitto broker on a ShareOS NAS, which stores the history.
 One code base builds a separate firmware per room.
 
@@ -60,7 +60,7 @@ match `^[a-z][a-z0-9_-]{0,31}$` (the NAS rule; the build script enforces it).
 | Define | From |
 | --- | --- |
 | `DEVICE_NAME` | the environment name |
-| `SENSOR_TYPE`, `SENSOR_NAME` | `custom_sensor` in `platformio.ini` |
+| `SENSOR_DHT_TYPE` or `SENSOR_AHT20_BMP280`, and `SENSOR_NAME` | `custom_sensor` in `platformio.ini` |
 | `WIFI_SSID`, `WIFI_PASSWORD` | `secrets.ini` `[wifi]` |
 | `MQTT_HOST`, `MQTT_PORT` | `secrets.ini` `[mqtt]` |
 | `MQTT_PASSWORD` | `secrets.ini` `[rooms]`, the line for this room only |
@@ -89,18 +89,22 @@ extends = c3_supermini     ; board, default is the S3 dev kit
 custom_sensor = dht11      ; sensor, default is am2302
 ```
 
-`custom_sensor`: `am2302` (default), `dht22` (same), `dht11`.
+`custom_sensor`: `am2302` (default), `dht22` (same), `dht11`, `aht20_bmp280`
+(I2C module; also publishes air pressure).
 
 | `extends` | Board | PlatformIO board | Notes |
 | --- | --- | --- | --- |
 | none | ESP32-S3-N16R8 dev kit, 16 MB flash, 8 MB octal PSRAM | `esp32-s3-devkitc-1` | Two USB-C sockets: COM (CH343) and USB (native) |
 | `c3_supermini` | ESP32-C3 SuperMini (Jaycar XC5100), 4 MB | `esp32-c3-devkitm-1` | One USB-C, native USB |
 | `esp32_38pin` | Classic ESP32, ESP-WROOM-32, 38 pin (Surplustronics MOD0840), 4 MB | `esp32dev` | Micro USB via CP2102, no native USB |
+| `nodemcu_8266` | NodeMCU V3, ESP8266 (ESP-12), 4 MB | `nodemcuv2`, platform `espressif8266` | USB via CH340; pins marked `D0`-`D8` |
 
 A board section must override `board`, `board_upload.flash_size`,
 `board_build.partitions` and `board_build.arduino.memory_type`, because `[env]`
 holds the S3 values (`qio_opi` only exists for the S3). `esp32_38pin` also sets
-`build_flags =` empty to drop the USB CDC flags.
+`build_flags =` empty to drop the USB CDC flags. `nodemcu_8266` switches
+`platform` to `espressif8266` (core 3.1.2) as well; the partition and
+memory-type lines of `[env]` are ignored there.
 
 To add another board: add a section like those, give it an LED branch in
 `main.cpp`, document it in the README's Board type table, and test-build one
@@ -108,7 +112,15 @@ room on every board type.
 
 ## Firmware behaviour (`src/main.cpp`)
 
-- Sensor data on **GPIO 4** on every board (`DHT_PIN`). Sensor power from 3V3,
+- The sensor code is one `#ifdef SENSOR_AHT20_BMP280` / `#else` block giving
+  `sensorBegin()` and `sensorRead(rh, degC, hPa)`; `hPa` is `NAN` when there is
+  no pressure value. A new sensor type goes there and in the `SENSORS` table of
+  `scripts/room_config.py`.
+- AHT20+BMP280: I2C on **SDA GPIO 4, SCL GPIO 5** on every board (NodeMCU `D2`,
+  `D1`). AHT20 gives temperature and humidity; BMP280 (0x77, else 0x76) gives
+  pressure. A missing BMP280 only drops the pressure value.
+- DHT sensor data on **GPIO 4** on every board (`DHT_PIN`); on the NodeMCU that pin
+  is marked `D2`. Sensor power from 3V3,
   never 5V: the data line would sit at 5 V.
 - Reads every 2 s (`READ_INTERVAL_MS`) and prints `RH=60.8 %  T=24.6 C`.
 - Publishes every 30 s (`PUBLISH_INTERVAL_MS`). 30 s is the finest interval the
@@ -119,10 +131,13 @@ room on every board type.
   WiFi/MQTT connects is normal.
 - Serial: with `ARDUINO_USB_CDC_ON_BOOT=1` (S3, C3) `Serial` is native USB and
   `Serial0` is the UART, and every line goes to both. On the classic ESP32
-  there is only `Serial` (UART). Guard any `Serial0` use with
+  and the ESP8266 there is only `Serial` (UART). Guard any `Serial0` use with
   `#if ARDUINO_USB_CDC_ON_BOOT`; print through `out()` / `outf()`.
 - Arduino core is 2.0.17 (platform `espressif32` 6.9.0): `neopixelWrite()`
   drives the RGB LED, no extra library.
+- The ESP8266 is a different core: wrap anything ESP32-only in
+  `#ifdef ESP8266` / `#else` (so far only the WiFi header and the LED pin).
+  It has 80 KB RAM; keep buffers small.
 
 ### MQTT
 
@@ -132,6 +147,7 @@ Plain numbers, retained, QoS 0:
 | --- | --- |
 | `sensors/<room>/temperature` | `24.6` (°C) |
 | `sensors/<room>/humidity` | `60.8` (% RH) |
+| `sensors/<room>/pressure` | `1013.2` (hPa), only with `aht20_bmp280` |
 | `sensors/<room>/status` | `online`; last will sets `offline` |
 
 `mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
@@ -139,7 +155,7 @@ user/password, `5` not authorized.
 
 ### Status LED
 
-| State | S3 (RGB, GPIO 48) | C3 (GPIO 8, active low) / ESP32 38 pin (GPIO 2, active high) |
+| State | S3 (RGB, GPIO 48) | C3 (GPIO 8, active low) / ESP32 38 pin (GPIO 2, active high) / NodeMCU 8266 (GPIO 2, active low) |
 | --- | --- | --- |
 | No WiFi | red, slow blink | slow blink |
 | WiFi, no broker | yellow, fast blink | fast blink |
@@ -147,7 +163,7 @@ user/password, `5` not authorized.
 | Published | blue flash | short flash |
 | Sensor did not answer | magenta flash | 1 s flash |
 
-The LED kind is chosen by chip (`CONFIG_IDF_TARGET_*`). `LED_BRIGHTNESS` 0
+The LED kind is chosen by chip (`ESP8266`, `CONFIG_IDF_TARGET_*`). `LED_BRIGHTNESS` 0
 turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
 
 ## The NAS side (ShareOS)
@@ -196,6 +212,6 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
 
 ## Not yet verified on hardware
 
-- The C3 SuperMini and 38-pin ESP32 builds compile but have never run on a real
-  board (LED pin and polarity, flashing, WiFi range are assumptions).
-- No DHT11 has been read; only AM2302 sensors have been used.
+- The C3 SuperMini, 38-pin ESP32 and NodeMCU ESP8266 builds compile but have
+  never run on a real board (LED pin and polarity, flashing, WiFi range are assumptions).
+- No DHT11 or AHT20+BMP280 has been read; only AM2302 sensors have been used.

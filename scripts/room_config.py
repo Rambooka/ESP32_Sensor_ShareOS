@@ -44,11 +44,14 @@ if not password:
         "under [rooms]." % (room, room)
     )
 
-# custom_sensor in platformio.ini -> the type constant of the DHT library
+# custom_sensor in platformio.ini -> (define for the firmware, name it prints).
+# SENSOR_DHT_TYPE is the type constant of the DHT library; the I2C module gets
+# a define of its own.
 SENSORS = {
-    "am2302": ("DHT22", "AM2302"),
-    "dht22": ("DHT22", "DHT22"),
-    "dht11": ("DHT11", "DHT11"),
+    "am2302": (("SENSOR_DHT_TYPE", "DHT22"), "AM2302"),
+    "dht22": (("SENSOR_DHT_TYPE", "DHT22"), "DHT22"),
+    "dht11": (("SENSOR_DHT_TYPE", "DHT11"), "DHT11"),
+    "aht20_bmp280": (("SENSOR_AHT20_BMP280", 1), "AHT20+BMP280"),
 }
 sensor = env.GetProjectOption("custom_sensor", "am2302").strip().lower()
 if sensor not in SENSORS:
@@ -56,11 +59,11 @@ if sensor not in SENSORS:
         'Room "%s": custom_sensor = %s is not known. Use one of: %s.'
         % (room, sensor, ", ".join(sorted(SENSORS)))
     )
-sensor_type, sensor_name = SENSORS[sensor]
+sensor_define, sensor_name = SENSORS[sensor]
 
 env.Append(
     CPPDEFINES=[
-        ("SENSOR_TYPE", sensor_type),
+        sensor_define,
         ("SENSOR_NAME", env.StringifyMacro(sensor_name)),
         ("DEVICE_NAME", env.StringifyMacro(room)),
         ("WIFI_SSID", env.StringifyMacro(get("wifi", "ssid"))),

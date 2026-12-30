@@ -1,8 +1,10 @@
-# ESP32 room sensors for ShareOS
+# ESP32 / ESP8266 room sensors for ShareOS
 
-Temperature and humidity sensors for several rooms, built from one code base.
-Each board is an ESP32-S3 dev kit, an ESP32-C3 SuperMini or a classic 38-pin
-ESP32, with an AM2302 (DHT22) or DHT11 sensor. It joins WiFi
+Temperature and humidity sensors (and optionally air pressure) for several
+rooms, built from one code base.
+Each board is an ESP32-S3 dev kit, an ESP32-C3 SuperMini, a classic 38-pin
+ESP32 or an ESP8266 NodeMCU, with an AM2302 (DHT22), DHT11 or AHT20+BMP280
+sensor. It joins WiFi
 and publishes its readings over MQTT to the Mosquitto broker on a
 [ShareOS](https://github.com/UniqueDroid/ShareOS) NAS, which keeps the history.
 
@@ -22,8 +24,10 @@ The build target is also the device name on the NAS and the MQTT topic name.
 ## Hardware
 
 - ESP32-S3-N16R8 dev kit (DevKitC-1 style, two USB-C sockets marked COM and USB),
-  an ESP32-C3 SuperMini or a classic 38-pin ESP32 (see [Board type](#board-type))
-- AM2302 / DHT22 sensor, or a DHT11 module (see [Sensor type](#sensor-type))
+  an ESP32-C3 SuperMini, a classic 38-pin ESP32 or an ESP8266 NodeMCU V3
+  (see [Board type](#board-type))
+- AM2302 / DHT22 sensor, a DHT11 module, or an AHT20+BMP280 module
+  (see [Sensor type](#sensor-type))
 
 ### Sensor wiring
 
@@ -42,13 +46,26 @@ A DHT11 module (for example Jaycar XC4520) has three pins and its own pull-up:
 | middle pin (+) | 3V3 |
 | `-` | GND |
 
+An AHT20+BMP280 module uses I2C and needs **two** data wires:
+
+| AHT20+BMP280 pin | Wire to ESP32-S3 pin | On a NodeMCU |
+| --- | --- | --- |
+| `VDD` | 3V3 | `3V` |
+| `GND` | GND | `G` |
+| `SDA` | GPIO 4 | `D2` |
+| `SCL` | GPIO 5 | `D1` |
+
+The pins are the same GPIO numbers on every board. The module has its own
+pull-up resistors.
+
 ### Pins the firmware uses
 
 | ESP32-S3 pin | Used for | Notes |
 | --- | --- | --- |
 | 3V3 | Power to the sensor | |
 | GND | Ground to the sensor | |
-| GPIO 4 | Sensor data | Set by `DHT_PIN` in `src/main.cpp` |
+| GPIO 4 | Sensor data (AM2302, DHT11) or I2C SDA (AHT20+BMP280) | `DHT_PIN` / `I2C_SDA_PIN` in `src/main.cpp` |
+| GPIO 5 | I2C SCL (AHT20+BMP280 only) | `I2C_SCL_PIN` in `src/main.cpp` |
 | GPIO 43 (`TX`), GPIO 44 (`RX`) | Serial output on the **COM** socket | 115200 baud, also used for flashing |
 | GPIO 19, GPIO 20 | Serial output on the **USB** socket | Native USB, same text as COM |
 | GPIO 48 | Onboard RGB status LED | Set by `RGB_LED_PIN` in `src/main.cpp` |
@@ -156,18 +173,22 @@ extends = c3_supermini
 | none (default) | ESP32-S3-N16R8 dev kit |
 | `c3_supermini` | ESP32-C3 SuperMini (for example Jaycar XC5100) |
 | `esp32_38pin` | Classic ESP32 dev board, 38 pin, ESP-WROOM-32 (for example Surplustronics MOD0840) |
+| `nodemcu_8266` | NodeMCU V3 with an ESP8266 (ESP-12 module, CH340) |
 
 It can be combined with `custom_sensor` for a room.
 
 How the boards differ:
 
-| | ESP32-S3 dev kit | ESP32-C3 SuperMini | ESP32 38 pin |
-| --- | --- | --- | --- |
-| Sensor data pin | GPIO 4 | GPIO 4 (next to `3.3`) | GPIO 4 |
-| Sensor power | 3V3 and GND | `3.3` and `G` | 3V3 and GND |
-| USB | USB-C, sockets COM and USB | one USB-C | one micro USB (CP2102) |
-| Status LED | RGB, GPIO 48 | single blue LED, GPIO 8 | single blue LED, GPIO 2 |
-| Pins to avoid for the sensor | see the table above | 2, 8, 9, 18–21 | 0, 2, 5, 12, 15 (strapping), 1, 3 (serial), 6–11 (flash), 34–39 (input only) |
+| | ESP32-S3 dev kit | ESP32-C3 SuperMini | ESP32 38 pin | NodeMCU V3 (ESP8266) |
+| --- | --- | --- | --- | --- |
+| Sensor data pin | GPIO 4 | GPIO 4 (next to `3.3`) | GPIO 4 | GPIO 4, marked **`D2`** |
+| Sensor power | 3V3 and GND | `3.3` and `G` | 3V3 and GND | `3V` and `G` |
+| USB | USB-C, sockets COM and USB | one USB-C | one micro USB (CP2102) | one USB (CH340) |
+| Status LED | RGB, GPIO 48 | single blue LED, GPIO 8 | single blue LED, GPIO 2 | single blue LED, GPIO 2 (`D4`) |
+| Pins to avoid for the sensor | see the table above | 2, 8, 9, 18–21 | 0, 2, 5, 12, 15 (strapping), 1, 3 (serial), 6–11 (flash), 34–39 (input only) | `D3`, `D4`, `D8` (strapping), `D0`, `RX`, `TX`, `SD*`/`CLK`/`CMD` (flash) |
+
+On the NodeMCU the pins are marked `D0`–`D8`, not with GPIO numbers. The sensor
+goes on **`D2`**, which is GPIO 4. Do not use the pin marked `D4`.
 
 - If flashing a C3 SuperMini fails to connect, hold its `BOOT` button while
   plugging in the USB cable, flash, then press `RST`.
@@ -175,6 +196,7 @@ How the boards differ:
   button until the upload starts. If Windows shows no COM port for it, install
   the CP210x driver.
 - The 38-pin ESP32 has its pin labels on the underside only.
+- If Windows shows no COM port for a NodeMCU V3, install the CH340 driver.
 
 ## Sensor type
 
@@ -191,6 +213,15 @@ custom_sensor = dht11
 | --- | --- | --- |
 | `am2302` (default) or `dht22` | AM2302 / DHT22 | ±0.5 °C, ±2–5 % RH, 0–100 % RH |
 | `dht11` | DHT11 | ±2 °C, ±5 % RH, 20–80 % RH |
+| `aht20_bmp280` | AHT20+BMP280 module (I2C) | ±0.3 °C, ±2 % RH, plus air pressure ±1 hPa |
+
+A room with an AHT20+BMP280 also publishes `sensors/<room>/pressure`, so a
+`pressure` series appears for it on the NAS. If only the pressure chip fails to
+answer, temperature and humidity are still sent.
+
+Changing a room from an AM2302 to an AHT20+BMP280 needs the extra `SCL` wire,
+the `custom_sensor` line, and a reflash. The room keeps its name, password and
+history.
 
 Then flash the room again. A board built for the wrong sensor type prints
 nonsense values or read errors. The first serial line names the type the board
@@ -214,6 +245,7 @@ latest one is published as plain retained numbers:
 | --- | --- |
 | `sensors/<room>/temperature` | `24.6` (°C) |
 | `sensors/<room>/humidity` | `60.8` (% RH) |
+| `sensors/<room>/pressure` | `1013.2` (hPa, AHT20+BMP280 only) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
@@ -230,8 +262,8 @@ The onboard RGB LED shows what the board is doing:
 | Blue flash | A reading was just published (every 30 seconds) |
 | Magenta flash | The sensor did not answer |
 
-The ESP32-C3 SuperMini and the 38-pin ESP32 have one blue LED and no colours,
-so they show the same states as patterns:
+The ESP32-C3 SuperMini, the 38-pin ESP32 and the NodeMCU have one blue LED and
+no colours, so they show the same states as patterns:
 
 | LED | Meaning |
 | --- | --- |
@@ -255,6 +287,7 @@ Settings at the top of `src/main.cpp`:
 | Serial output | Meaning |
 | --- | --- |
 | `ERROR: no response from AM2302 on GPIO 4` | Sensor wiring, missing pull-up, wrong pin, or wrong `custom_sensor` for that room. A single one now and then is harmless; that reading is skipped. |
+| `ERROR: no response from AHT20+BMP280 on I2C ...` | Check `SDA` and `SCL` are not swapped and the module has power. |
 | Never prints `WiFi connected` | Wrong WiFi name or password, or a 5 GHz-only network. |
 | `MQTT connect failed (state -2)` | Broker not reachable: check it is switched on and saved on the NAS, and the address in `secrets.ini`. |
 | `MQTT connect failed (state 4)` or `(state 5)` | Wrong password, or the device name on the NAS does not match the build target. |

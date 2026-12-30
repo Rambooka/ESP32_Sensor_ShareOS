@@ -1,4 +1,6 @@
-// AM2302 (DHT22) or DHT11 temperature / humidity sensor -> serial + MQTT
+// Room sensor -> serial + MQTT. Temperature and humidity from an AM2302 (DHT22)
+// or DHT11, or temperature, humidity and air pressure from an AHT20+BMP280
+// module.
 //
 // Which sensor a room has is set per room in platformio.ini (custom_sensor).
 //
@@ -9,6 +11,9 @@
 //   AM2302 pin 3        -> not connected
 //   AM2302 pin 4 (GND)  -> GND
 //
+// Wiring (AHT20+BMP280 module, I2C):
+//   VDD -> 3V3,  GND -> GND,  SDA -> GPIO 4,  SCL -> GPIO 5
+//
 // One code base for every room: the room is the PlatformIO environment that is
 // built (pio run -e lounge-room -t upload). scripts/room_config.py turns it and the
 // credentials in secrets.ini into the defines DEVICE_NAME, WIFI_*, MQTT_*.
@@ -16,6 +21,7 @@
 // MQTT topics (plain numbers, retained), as the ShareOS sensor history expects:
 //   sensors/<room>/temperature   e.g. 24.6
 //   sensors/<room>/humidity      e.g. 60.8
+//   sensors/<room>/pressure      e.g. 1013.2 (hPa, AHT20+BMP280 only)
 //   sensors/<room>/status        online / offline
 //
 // Onboard LED, RGB on the S3 dev kit / single blue LED on the other boards:
@@ -26,20 +32,35 @@
 //   magenta flash             / 1 s flash      the sensor did not answer
 
 #include <Arduino.h>
-#include <DHT.h>
 #include <PubSubClient.h>
+#ifdef SENSOR_AHT20_BMP280
+#include <Adafruit_AHTX0.h>
+#include <Adafruit_BMP280.h>
+#include <Wire.h>
+#else
+#include <DHT.h>
+#endif
+#ifdef ESP8266
+#include <ESP8266WiFi.h>
+#else
 #include <WiFi.h>
+#endif
 
 // The broker only lets a device publish below sensors/<its name>/
 #define MQTT_TOPIC_PREFIX "sensors/" DEVICE_NAME
 
-#define DHT_PIN 4                 // change this if you wire DATA to another GPIO
+#define DHT_PIN 4                 // AM2302 / DHT11 data: GPIO 4 (NodeMCU: pin D2)
+#define I2C_SDA_PIN 4             // AHT20+BMP280 SDA: GPIO 4 (NodeMCU: pin D2)
+#define I2C_SCL_PIN 5             // AHT20+BMP280 SCL: GPIO 5 (NodeMCU: pin D1)
 #define READ_INTERVAL_MS 2000     // the sensors can't be read faster than every 2 s
 #define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
 
 // Status LED, by the chip the room is built for
-#if CONFIG_IDF_TARGET_ESP32C3
+#if defined(ESP8266)
+#define PLAIN_LED_PIN 2           // NodeMCU (pin D4): one blue LED, lit when the pin is low
+#define PLAIN_LED_ON LOW
+#elif CONFIG_IDF_TARGET_ESP32C3
 #define PLAIN_LED_PIN 8           // C3 SuperMini: one blue LED, lit when the pin is low
 #define PLAIN_LED_ON LOW
 #elif CONFIG_IDF_TARGET_ESP32
@@ -51,7 +72,6 @@
 #define LED_BRIGHTNESS 16         // 0-255 (RGB LED only); 0 switches the LED off altogether
 #define LED_FLASH_MS 200          // length of the publish / sensor-error flash
 
-DHT dht(DHT_PIN, SENSOR_TYPE);   // custom_sensor in platformio.ini
 WiFiClient net;
 PubSubClient mqtt(net);
 
@@ -62,7 +82,7 @@ static bool wifiWasUp = false;
 static bool published = false;   // nothing sent yet: send the first reading at once
 
 // Print a line on serial. Boards with a native USB port (S3, C3) get it there
-// and on the UART pins; the classic ESP32 has only the UART.
+// and on the UART pins; the classic ESP32 and the ESP8266 have only the UART.
 static void out(const char *line)
 {
   Serial.println(line);
@@ -80,6 +100,72 @@ static void outf(const char *fmt, ...)
   va_end(args);
   out(line);
 }
+
+// ---- sensor: custom_sensor in platformio.ini picks one of the two ----
+
+#define STR_(x) #x
+#define STR(x) STR_(x)
+
+#ifdef SENSOR_AHT20_BMP280
+
+#define SENSOR_WHERE "I2C (SDA GPIO " STR(I2C_SDA_PIN) ", SCL GPIO " STR(I2C_SCL_PIN) ")"
+
+static Adafruit_AHTX0 aht;
+static Adafruit_BMP280 bmp(&Wire);
+static bool ahtReady = false;
+static bool bmpReady = false;
+
+static void sensorBegin()
+{
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+}
+
+// Reads the sensor; false if it did not answer. hPa is NAN without a pressure
+// value. A chip that is missing or drops out is looked for again at each read.
+static bool sensorRead(float &rh, float &degC, float &hPa)
+{
+  if (!ahtReady) ahtReady = aht.begin(&Wire);
+  if (!ahtReady) return false;
+  sensors_event_t humidity, temperature;
+  if (!aht.getEvent(&humidity, &temperature)) {
+    ahtReady = false;
+    return false;
+  }
+  rh = humidity.relative_humidity;
+  degC = temperature.temperature;
+  if (isnan(rh) || isnan(degC)) return false;
+
+  // the BMP280 on these modules answers at 0x77, on some at 0x76
+  if (!bmpReady) bmpReady = bmp.begin(0x77) || bmp.begin(0x76);
+  hPa = bmpReady ? bmp.readPressure() / 100.0f : NAN;
+  if (!(hPa > 300 && hPa < 1100)) {   // outside what the chip can measure
+    bmpReady = false;
+    hPa = NAN;
+  }
+  return true;
+}
+
+#else
+
+#define SENSOR_WHERE "GPIO " STR(DHT_PIN)
+
+static DHT dht(DHT_PIN, SENSOR_DHT_TYPE);
+
+static void sensorBegin()
+{
+  dht.begin();
+}
+
+// Reads the sensor; false if it did not answer. These have no pressure value.
+static bool sensorRead(float &rh, float &degC, float &hPa)
+{
+  rh = dht.readHumidity();
+  degC = dht.readTemperature();
+  hPa = NAN;
+  return !isnan(rh) && !isnan(degC);
+}
+
+#endif
 
 // ---- status LED ----
 
@@ -167,13 +253,17 @@ static void serviceNetwork()
   }
 }
 
-static void publishReading(float rh, float degC)
+static void publishReading(float rh, float degC, float hPa)
 {
   char value[16];
   snprintf(value, sizeof(value), "%.1f", degC);
   bool ok = mqtt.publish(MQTT_TOPIC_PREFIX "/temperature", value, true);
   snprintf(value, sizeof(value), "%.1f", rh);
   ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
+  if (!isnan(hPa)) {
+    snprintf(value, sizeof(value), "%.1f", hPa);
+    ok = mqtt.publish(MQTT_TOPIC_PREFIX "/pressure", value, true) && ok;
+  }
   out(ok ? "  -> published to MQTT" : "  -> MQTT publish failed");
   if (ok) flashLed(false, false, true, LED_FLASH_MS);   // blue
 }
@@ -187,7 +277,7 @@ void setup()
 #else
   Serial.begin(115200);     // UART0 (USB-serial chip)
 #endif
-  dht.begin();
+  sensorBegin();
 #ifdef PLAIN_LED_PIN
   pinMode(PLAIN_LED_PIN, OUTPUT);
 #endif
@@ -216,19 +306,19 @@ void loop()
   }
   lastRead = now;
 
-  float rh = dht.readHumidity();
-  float degC = dht.readTemperature();
-  if (isnan(rh) || isnan(degC)) {
-    outf("ERROR: no response from " SENSOR_NAME " on GPIO %d", DHT_PIN);
+  float rh, degC, hPa;
+  if (!sensorRead(rh, degC, hPa)) {
+    out("ERROR: no response from " SENSOR_NAME " on " SENSOR_WHERE);
     // magenta; on a plain LED a longer flash, to tell it from a publish
     flashLed(true, false, true, LED_FLASH_MS * 5);
     return;
   }
-  outf("RH=%.1f %%  T=%.1f C", rh, degC);
+  if (isnan(hPa)) outf("RH=%.1f %%  T=%.1f C", rh, degC);
+  else outf("RH=%.1f %%  T=%.1f C  P=%.1f hPa", rh, degC, hPa);
 
   if (mqtt.connected() && (!published || now - lastPublish >= PUBLISH_INTERVAL_MS)) {
     published = true;
     lastPublish = now;
-    publishReading(rh, degC);
+    publishReading(rh, degC, hPa);
   }
 }
