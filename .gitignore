@@ -66,3 +66,10 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# PlatformIO
+.pio/
+.vscode/
+
+# Credentials (WiFi and MQTT passwords)
+secrets.ini
