@@ -9,10 +9,10 @@ GitHub: https://github.com/Rambooka/ESP32_Sensor_ShareOS (branch `main`).
 User-facing instructions live in `README.md`; keep it in step with any change
 to wiring, settings, LED behaviour, the tools or the per-board steps.
 
-## Where things stand (2026-12-30)
+## Where things stand (2026-12-31)
 
-- Released firmware: **v1.1.0** (tags `v1.0.0`, `v1.1.0` on GitHub).
-- Two boards are live, both S3 + AM2302, both on v1.1.0 and updated over WiFi:
+- Released firmware: **v1.2.0** (tags `v1.0.0`, `v1.1.0`, `v1.2.0`).
+- Two boards are live, both S3 + AM2302, both on v1.2.0 and updated over WiFi:
 
   | Room | IP | COM port when on USB |
   | --- | --- | --- |
@@ -318,6 +318,9 @@ uncommitted changes. Consequences:
 
 - Flash boards from a **committed** tree, or they report a `+` version and the
   dashboard shows "update available" for ever.
+- To try a firmware change on hardware before releasing it, send the
+  uncommitted build to one board (it reports `vX.Y.Z+`), check what it
+  publishes, then commit, tag and update all boards.
 - A release is a tag `vMAJOR.MINOR.PATCH` on a firmware commit, pushed with
   `git push origin <tag>`. Create and push tags only when the user asks.
 - Release order: build every board type, commit, `git tag -a vX.Y.Z`, check
