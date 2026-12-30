@@ -148,6 +148,7 @@ Plain numbers, retained, QoS 0:
 | `sensors/<room>/temperature` | `24.6` (°C) |
 | `sensors/<room>/humidity` | `60.8` (% RH) |
 | `sensors/<room>/pressure` | `1013.2` (hPa), only with `aht20_bmp280` |
+| `sensors/<room>/rssi` | `-58` (WiFi signal, dBm) |
 | `sensors/<room>/status` | `online`; last will sets `offline` |
 
 `mqtt.state()` on a failed connect: `-2` broker unreachable, `4` bad
@@ -178,7 +179,11 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
 - At most one point per series per 30 s is kept. History: single values 31 days,
   hourly min/avg/max 25 months, daily for good.
 - Services > MQTT lists the latest values. Graphs are in the **SensorBoard** app
-  from the NAS app store.
+  from the NAS app store; its source is at
+  `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard`. It picks label and unit from
+  the end of the series name (`KINDS` in `files/app.js`): `temperature`,
+  `humidity`, `pressure`, `rssi`, `dewpoint`, `co2`, `battery`, `voltage` and
+  more. Name any new topic to match that list.
 
 ## Rules
 

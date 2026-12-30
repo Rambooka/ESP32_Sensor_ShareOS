@@ -22,6 +22,7 @@
 //   sensors/<room>/temperature   e.g. 24.6
 //   sensors/<room>/humidity      e.g. 60.8
 //   sensors/<room>/pressure      e.g. 1013.2 (hPa, AHT20+BMP280 only)
+//   sensors/<room>/rssi          e.g. -58 (WiFi signal in dBm)
 //   sensors/<room>/status        online / offline
 //
 // Onboard LED, RGB on the S3 dev kit / single blue LED on the other boards:
@@ -264,7 +265,12 @@ static void publishReading(float rh, float degC, float hPa)
     snprintf(value, sizeof(value), "%.1f", hPa);
     ok = mqtt.publish(MQTT_TOPIC_PREFIX "/pressure", value, true) && ok;
   }
-  out(ok ? "  -> published to MQTT" : "  -> MQTT publish failed");
+  // WiFi signal of this board: closer to 0 is stronger, below about -80 is weak
+  int rssi = WiFi.RSSI();
+  snprintf(value, sizeof(value), "%d", rssi);
+  ok = mqtt.publish(MQTT_TOPIC_PREFIX "/rssi", value, true) && ok;
+  if (ok) outf("  -> published to MQTT (WiFi %d dBm)", rssi);
+  else out("  -> MQTT publish failed");
   if (ok) flashLed(false, false, true, LED_FLASH_MS);   // blue
 }
 

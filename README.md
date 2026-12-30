@@ -146,7 +146,7 @@ Everything else is free.
    WiFi connected, IP 192.168.1.x
    MQTT connected to 192.168.1.199:1883
    RH=60.8 %  T=24.6 C
-     -> published to MQTT
+     -> published to MQTT (WiFi -58 dBm)
    ```
 
 7. **Check it on the NAS.** On Services > MQTT the device shows "connected" and
@@ -246,9 +246,15 @@ latest one is published as plain retained numbers:
 | `sensors/<room>/temperature` | `24.6` (°C) |
 | `sensors/<room>/humidity` | `60.8` (% RH) |
 | `sensors/<room>/pressure` | `1013.2` (hPa, AHT20+BMP280 only) |
+| `sensors/<room>/rssi` | `-58` (WiFi signal in dBm) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
 30 seconds is the finest interval the NAS stores.
+
+`rssi` is how strongly the board receives the WiFi: closer to 0 is stronger.
+Around -50 is excellent, -70 is fine, and below about -80 the connection gets
+unreliable, so the board wants to be nearer the access point. SensorBoard graphs
+it as "WiFi signal" in dBm.
 
 ## Status LED
 
