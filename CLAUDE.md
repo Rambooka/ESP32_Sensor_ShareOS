@@ -7,7 +7,33 @@ One code base builds a separate firmware per room.
 
 GitHub: https://github.com/Rambooka/ESP32_Sensor_ShareOS (branch `main`).
 User-facing instructions live in `README.md`; keep it in step with any change
-to wiring, settings, LED behaviour or the per-board steps.
+to wiring, settings, LED behaviour, the tools or the per-board steps.
+
+## Where things stand (2026-12-30)
+
+- Released firmware: **v1.1.0** (tags `v1.0.0`, `v1.1.0` on GitHub).
+- Two boards are live, both S3 + AM2302, both on v1.1.0 and updated over WiFi:
+
+  | Room | IP | COM port when on USB |
+  | --- | --- | --- |
+  | `ray-office` | 192.168.1.195 | COM4 |
+  | `hannah-bedroom` | 192.168.1.95 | COM6 |
+
+  The IPs come from DHCP and can change; `python tools/ota.py --list` shows the
+  current ones.
+- `master-bedroom`, `rumpus-room`, `spare-bedroom`, `lounge-room`: no board
+  yet. Their NAS devices and passwords exist and the broker accepts them. Each
+  new board needs one USB flash as its room; after that it updates over WiFi.
+- `hannah-bedroom` reads about 86 % humidity where `ray-office` reads about
+  65 %. Not looked into: could be the room or that sensor. Compare the two
+  sensors side by side before trusting it.
+- The user plans to move the rooms to AHT20+BMP280 modules later. That means
+  `custom_sensor = aht20_bmp280` per room and an update with `--force`
+  (see "Update safety check").
+- Remote access was looked at, not built: the boards do not need Tailscale.
+  With Tailscale on the NAS, the NAS (broker, SensorBoard) is reachable from
+  away. ShareOS starts it without subnet routes, so the boards themselves are
+  not, and WiFi updates need the PC at home.
 
 ## Layout
 
@@ -123,16 +149,22 @@ holds the S3 values (`qio_opi` only exists for the S3). `esp32_38pin` also sets
 `platform` to `espressif8266` (core 3.1.2) as well; the partition and
 memory-type lines of `[env]` are ignored there.
 
-To add another board: add a section like those, give it an LED branch in
-`main.cpp`, document it in the README's Board type table, and test-build one
-room on every board type.
+To add another board: add a section like those, give it an LED branch with a
+`CHIP_NAME` in `main.cpp`, add its `board` to `CHIP_OF_BOARD` in
+`tools/common.py`, document it in the README's Board type table, and
+test-build one room on every board type.
+
+To test-build another board type or sensor without changing the project: copy
+`platformio.ini` to the scratchpad, add `extends = ...` / `custom_sensor = ...`
+under one room that has no board yet (`spare-bedroom`), build that room, copy
+the file back and check `git status` shows it unchanged.
 
 ## Firmware behaviour (`src/main.cpp`)
 
 - The sensor code is one `#ifdef SENSOR_AHT20_BMP280` / `#else` block giving
   `sensorBegin()` and `sensorRead(rh, degC, hPa)`; `hPa` is `NAN` when there is
-  no pressure value. A new sensor type goes there and in the `SENSORS` table of
-  `scripts/room_config.py`.
+  no pressure value. A new sensor type goes there, in the `SENSORS` table of
+  `scripts/room_config.py` and in `SENSOR_NAMES` of `tools/common.py`.
 - AHT20+BMP280: I2C on **SDA GPIO 4, SCL GPIO 5** on every board (NodeMCU `D2`,
   `D1`). AHT20 gives temperature and humidity; BMP280 (0x77, else 0x76) gives
   pressure. A missing BMP280 only drops the pressure value.
@@ -241,7 +273,21 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
 - Chart colours: a room's colour is its position in `platformio.ini` (slots 1-8
   of the palette in the page's CSS), never its rank among the visible lines.
 - To look at the dashboard, start `sensorboard` from `.claude/launch.json` in
-  the Browser pane.
+  the Browser pane. The user often has their own copy running on port 8765
+  (from `Dashboard.bat`); a second start on that port only opens the page of
+  the running one, which still has the old Python code. Then test with
+  `python tools/sensorboard.py --port 8770 --no-browser`, and stop only that
+  copy afterwards (by its port). Tell the user to restart theirs to get
+  changes to the `.py` files; the `.html` is read fresh on every page load.
+- **After any change to `sensorboard.html`: load the page in the browser and
+  read the console before committing.** A duplicate `const` once stopped the
+  whole page and was pushed, because only the Python side had been tested.
+  `node --check` on the page's script catches that kind of error in a second.
+- The first history request after a start takes about 4 s (NAS sign-in), later
+  ones 1-2 s; the page shows "Loading the history" until then.
+- To test `tools/nas.py` without the NAS, write a small stand-in HTTP server
+  in the scratchpad that answers `/ubus` and `/_shareos/cgi/sensors` in the
+  formats above.
 
 ## Update safety check
 
@@ -265,8 +311,11 @@ uncommitted changes. Consequences:
 - Flash boards from a **committed** tree, or they report a `+` version and the
   dashboard shows "update available" for ever.
 - A release is a tag `vMAJOR.MINOR.PATCH` on a firmware commit, pushed with
-  `git push origin <tag>`. Tag first, then update the boards. Create and push
-  tags only when the user asks.
+  `git push origin <tag>`. Create and push tags only when the user asks.
+- Release order: build every board type, commit, `git tag -a vX.Y.Z`, check
+  `firmware_version()` prints the tag, push `main` and the tag, update the
+  online boards (`python tools/ota.py <rooms>`), then `--list` to see that
+  each reports the new version.
 - Docs or tools commits do not change the version and need no board update.
 
 ## Rules
@@ -276,7 +325,10 @@ uncommitted changes. Consequences:
   commit, check that no password string is staged. The repo is on GitHub.
 - **Git:** commit and push only when asked. Pushes go to `origin main`. If a
   push hangs, it is waiting on a GitHub sign-in window; stop it and ask the user
-  to push.
+  to push. A push that ends with "Empty reply from server" is a passing
+  network fault: try again after a few seconds.
+- **Passwords the user types in chat** (it happened with the NAS account): put
+  them into `secrets.ini` and nowhere else, and do not repeat them.
 - **C++ brace style:** opening brace of a *function* on its own line; braces of
   `if`, `else`, `for`, `while` stay on the same line.
 
@@ -295,14 +347,22 @@ uncommitted changes. Consequences:
   overwriting, and stop if it is not what was expected.
 - The ESP32 boards only do 2.4 GHz WiFi; the PC itself may be on a 5 GHz
   network name, which the boards cannot join.
-- Sensor passwords were typed in from screenshots. A board that prints
-  `MQTT connect failed (state 4)` on its first run most likely has a misread
-  character; the fix is a new password for that room on the NAS.
+- The six room passwords were typed in from screenshots; the broker accepts
+  all six (the tools sign in as each room). If a board still prints
+  `MQTT connect failed (state 4)`, the room's password was changed on the NAS:
+  set a new one there and in `secrets.ini`, then flash over USB (the WiFi
+  update password is the same one, so the old firmware would refuse it).
 
 ## Not yet verified on hardware
 
 - The C3 SuperMini, 38-pin ESP32 and NodeMCU ESP8266 builds compile but have
   never run on a real board (LED pin and polarity, flashing, WiFi range are assumptions).
-- Updating over WiFi (OTA) works on the S3 boards (`ray-office`, 2026-12-30);
-  not tried on the C3, 38-pin ESP32 or ESP8266.
+- Updating over WiFi (OTA) works on both S3 boards (2026-12-30); not tried on
+  the C3, 38-pin ESP32 or ESP8266.
+- The update safety check has only run with matching boards. The refusal for
+  another chip and the `--force` / second-confirm route for another sensor
+  type were tested with the upload stubbed out, never against a real mismatch.
+- NAS history: day and week were seen in the page with real data. The NAS has
+  only held values since 2026-12-30, so month and year were seen with made-up
+  data from a stand-in only.
 - No DHT11 or AHT20+BMP280 has been read; only AM2302 sensors have been used.
