@@ -46,6 +46,11 @@ A DHT11 module (for example Jaycar XC4520) has three pins and its own pull-up:
 | middle pin (+) | 3V3 |
 | `-` | GND |
 
+A bare DHT11 (four pins, for example Surplustronics MOD0660) is wired like the
+AM2302 above: pin 1 to 3V3, pin 2 to GPIO 4, pin 3 not connected, pin 4 to
+GND, counted from the left with the grille facing you. It has no pull-up of
+its own: put a resistor of 4.7 k to 10 k between pin 1 and pin 2.
+
 An AHT20+BMP280 module uses I2C and needs **two** data wires:
 
 | AHT20+BMP280 pin | Wire to ESP32-S3 pin | On a NodeMCU |
@@ -452,7 +457,9 @@ the `custom_sensor` line, and a reflash. The room keeps its name, password and
 history.
 
 Then flash the room again. A board built for the wrong sensor type prints
-nonsense values or read errors. The first serial line names the type the board
+nonsense values or read errors: a DHT11 on a board built for an AM2302 prints
+only `ERROR: no response from AM2302 on GPIO 4`. The name is printed on the
+sensor's back. The first serial line names the type the board
 was built for, e.g. `DHT11 sensor "spare-bedroom" ready`.
 
 ## Adding another room

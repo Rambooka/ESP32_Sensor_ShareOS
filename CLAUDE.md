@@ -11,22 +11,28 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2026-12-31)
 
-- Released firmware: **v1.3.0** (tags `v1.0.0` to `v1.3.0`).
-- Two boards are live, both S3 + AM2302, both on v1.3.0 and updated over WiFi:
+- Released firmware: **v1.3.1** (tags `v1.0.0` to `v1.3.1`).
+- Three boards are live, all S3, all on v1.3.1 and updated over WiFi:
 
-  | Room | IP | COM port when on USB |
-  | --- | --- | --- |
-  | `ray-office` | 192.168.1.195 | COM4 |
-  | `hannah-bedroom` | 192.168.1.95 | COM6 |
+  | Room | Sensor | IP | COM port when on USB |
+  | --- | --- | --- | --- |
+  | `ray-office` | AM2302 | 192.168.1.195 | COM4 |
+  | `hannah-bedroom` | AM2302 | 192.168.1.95 | COM6 |
+  | `lounge-room` | DHT11 (bare, 4 pins, 8.2 k pull-up) | 192.168.1.77 | COM7 |
 
   The IPs come from DHCP and can change; `python tools/ota.py --list` shows the
   current ones.
-- `master-bedroom`, `rumpus-room`, `spare-bedroom`, `lounge-room`: no board
+- `master-bedroom`, `rumpus-room`, `spare-bedroom`: no board
   yet. Their NAS devices and passwords exist and the broker accepts them. Each
   new board needs one USB flash as its room; after that it updates over WiFi.
 - `hannah-bedroom` reads about 86 % humidity where `ray-office` reads about
   65 %. Not looked into: could be the room or that sensor. Compare the two
   sensors side by side before trusting it.
+- `lounge-room`'s DHT11 read about 83 % humidity on the desk where
+  `ray-office` read about 68 %: more than the DHT11's ±5 %. Not looked into.
+- Ask which sensor is on a new board before flashing. `lounge-room` was first
+  flashed as AM2302 and printed only `no response from AM2302 on GPIO 4`: a
+  DHT11 does not answer a DHT22 request at all.
 - The user plans to move the rooms to AHT20+BMP280 modules later. That means
   `custom_sensor = aht20_bmp280` per room and an update with `--force`
   (see "Update safety check").
@@ -80,7 +86,7 @@ $pio = "$env:USERPROFILE\.platformio\penv\Scripts\pio.exe"
 - A first build of a new board type takes minutes; later builds ~25 s. Run
   builds with a long timeout.
 - Never run two `pio` builds of this project at the same time.
-- Each board's USB chip gets its own COM number (seen so far: COM4, COM6). List
+- Each board's USB chip gets its own COM number (seen so far: COM4, COM6, COM7). List
   ports before flashing and never assume the previous one:
   `Get-CimInstance Win32_PnPEntity -Filter "Name LIKE '%(COM%'"`.
 - **Flash only the room the user named for the board that is plugged in.** A
@@ -119,7 +125,8 @@ compiled into every firmware.
 ### Rooms
 
 `ray-office`, `hannah-bedroom`, `master-bedroom`, `rumpus-room`,
-`spare-bedroom`, `lounge-room`. All are on the S3 board with an AM2302.
+`spare-bedroom`, `lounge-room`. All are on the S3 board with an AM2302,
+except `lounge-room`, which has a DHT11 (`custom_sensor = dht11`).
 
 To add a room: add `[env:<name>]` to `platformio.ini`, add the device on the
 NAS (Services > MQTT > Add device, kind "Sensor: own values only"), put the
@@ -406,4 +413,5 @@ uncommitted changes. Consequences:
 - NAS history: day and week were seen in the page with real data. The NAS has
   only held values since 2026-12-30, so month and year were seen with made-up
   data from a stand-in only.
-- No DHT11 or AHT20+BMP280 has been read; only AM2302 sensors have been used.
+- No AHT20+BMP280 has been read; only AM2302 sensors and one DHT11
+  (`lounge-room`, 2026-12-31) have been used.
