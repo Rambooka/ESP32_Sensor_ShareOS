@@ -11,15 +11,17 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2027-01-01)
 
-- Released firmware: **v1.4.0** (tags `v1.0.0` to `v1.4.0`). v1.4.0 is the
-  Firmware Store release: identity in flash, type builds, the board's web
-  server, `tools/release.py` (see "Firmware Store").
-- All three boards run v1.4.0 as **room builds**, sent from the PC on
+- Released firmware: **v1.5.0** (tags `v1.0.0` to `v1.5.0`). v1.4.0 was the
+  Firmware Store release (identity in flash, type builds, the board's web
+  server, `tools/release.py`); v1.5.0 adds the rules that switch Tuya
+  devices (`src/rules.h`).
+- All three boards run v1.5.0 as **room builds**, sent from the PC on
   2027-01-01. Each answers `GET /info` and holds the approval key, so the
-  store can see and update them.
-- Store files of v1.4.0 for the two types in use are in `dist/firmware/`
-  (not in git): `sensorfw-esp32s3-am2302-v1.4.0.bin` and
-  `sensorfw-esp32s3-dht11-v1.4.0.bin`. Not uploaded to a store yet.
+  apps can see them.
+- Store files for the two types in use are in `dist/firmware/` (not in git),
+  v1.4.0 and v1.5.0: `sensorfw-esp32s3-am2302-<v>.bin` and
+  `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
+  v1.4.0 pair on the NAS; the v1.5.0 pair is not uploaded.
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
@@ -29,19 +31,21 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   report, same day). 1.0.1 (wider Versions
   window) is built as `dist/sensorboard-firmwarestore-1.0.1.sapp` and
   committed there, also only locally.
-- **Rules that switch Tuya devices ("SensorBoard Logic") are built, not
-  released** (2027-01-01). Firmware part: `src/rules.h` plus a few lines in
-  `main.cpp`, **uncommitted**; `ray-office` and `hannah-bedroom` run it as
-  `v1.4.0+`, `lounge-room` is still on v1.4.0. It is meant to become
-  **v1.5.0** (the app's texts say so): commit, tag and update the boards
-  when the user asks. App part: `sensorboard-logic` 1.0.0 in the apps
-  repository, built as `dist/sensorboard-logic-1.0.0.sapp`, **not committed**
-  there yet. See "Rules that switch Tuya devices" and "SensorBoard Logic".
+- **Rules that switch Tuya devices ("SensorBoard Logic")** are released with
+  v1.5.0. The app `sensorboard-logic` 1.0.0 is committed in the apps
+  repository (locally, not pushed, like the Firmware Store) and built as
+  `dist/sensorboard-logic-1.0.0.sapp`. See "Rules that switch Tuya devices"
+  and "SensorBoard Logic".
 - The user's test rule, to be made by them in the app on the real NAS:
   `hannah-bedroom` → Tuya plug "Hannah Heater" (a fan is plugged into it),
   on above 26 °C, off below 20 °C, only 17:00 to 05:00. The plug's address,
   id and local key are in TuyaPulse's file in the admin's folder on the NAS,
-  which this PC cannot read. **No real Tuya device has been switched yet.**
+  which this PC cannot read. The user answered "Fan switched on" and asked
+  for the release, but right after it (2027-01-01, 20:10) `GET /rules` on
+  `hannah-bedroom` reported serial 0: **no rule set had ever been stored on
+  that board.** So whether a board has switched the real plug is open; ask
+  before relying on it. A board that got rules keeps a serial above 0 over
+  updates (`ray-office` did).
 - Three boards are live, all S3, updated over WiFi:
 
   | Room | Sensor | IP | COM port when on USB |
@@ -650,7 +654,8 @@ uncommitted changes. Consequences:
   restart, ending a deleted or switched-off rule. The app did all of it from
   the Browser pane against that board. **The pretend plug was written from
   the same reading of the protocol as the client, so a real Tuya device may
-  still behave differently**; none has been switched. Not run: rules on the
+  still behave differently**; a board switching a real one is not confirmed
+  (see "Where things stand"). Not run: rules on the
   C3 and the 38-pin ESP32 (compile only), daylight-saving change, a rule
   waiting for the clock, two devices in one rule, the app on the real NAS
   (TuyaPulse's real file, `ShareOS.tuya.status`).
