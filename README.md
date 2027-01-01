@@ -418,7 +418,10 @@ rights to any share, and no groups that have some, so it can read the sensor
 values and nothing else.
 
 A day shows every stored value, week and month show hourly means, a year daily
-means, as the NAS stores them. The dashboard signs in once and then keeps a
+means, as the NAS stores them. The day is fetched whole once after the start,
+which can take up to a minute; after that only the new values are fetched every
+minute. While another period is loading, the page says "loading …" and dims the
+graphs. The dashboard signs in once and then keeps a
 permit from the NAS (good for 8 hours, renewed by itself) in memory only. If the
 NAS refuses the account, it does not try again until restarted, because the NAS
 locks an account for 10 minutes after 5 wrong passwords.

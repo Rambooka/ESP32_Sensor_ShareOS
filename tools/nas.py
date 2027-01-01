@@ -9,6 +9,10 @@ ShareOS gives the history only to its own apps:
 3. With the grant, ask the apps web server (port 8081):
    POST /_shareos/cgi/sensors?g=<grant>   {"op": "list"}  or
                                            {"op": "data", "ids": [...], "from": t, "to": t}
+                                           (and "step": 300 for means of 5 minutes)
+
+Like SensorBoard from 1.1.0 on, the last day is fetched whole only once: after
+that only what is new since the last read is asked for and added.
 
 So the SensorBoard app must be installed on the NAS and the account must be
 allowed to use it. The grant also opens that account's folders on the NAS;
@@ -29,6 +33,15 @@ PER_CALL = 16            # series per request, a limit of the NAS
 # its web interface as well. 4 series of 2 days stay well below that.
 DETAIL_SPAN = 2 * 86400
 PER_CALL_DETAIL = 4
+# From ShareOS 0.4.0-beta.8 the NAS answers a span of up to 2 days with more
+# than 12,000 points as means of 5 minutes, [time, mean, lowest, highest],
+# and says so with "step": 300. One graph needs one step, so the parts asked
+# before that answer are asked again as means.
+FINE = 300
+OVERLAP = 120            # seconds asked again when only the new values are fetched: the
+                         # last ones may have come in late, the last step was not full
+NEW_WITHIN = 12 * 3600   # a last read older than that: the whole period is read again
+LIVE = 120               # a read that ends within so many seconds of now is kept for the next one
 LIST_AGE = 60            # seconds the list of series is used again
 RETRY = 60               # seconds until the next try after the NAS did not answer
 
@@ -47,6 +60,7 @@ class NasHistory:
         self.lock = threading.Lock()
         self.grant = None
         self.series, self.listed = None, 0
+        self.kept = None             # the last read up to now: {"start", "end", "step", "rows": {id: rows}}
         self.problem = None          # why the last read gave nothing
         self.blocked = False         # the NAS refused the account: do not try again
         self.wait_until = 0
@@ -151,12 +165,56 @@ class NasHistory:
             self.listed = time.time()
         return self.series
 
+    def _data(self, ids, start, end, step):
+        """One "data" question: (step of the answer, {id: rows})."""
+        body = {"op": "data", "ids": ids, "from": int(start), "to": int(end)}
+        if step:                     # a NAS before 0.4.0-beta.8 is never asked with "step"
+            body["step"] = step
+        part = self._ask(body)
+        rows = {int(sid): r or [] for sid, r in (part.get("series") or {}).items()}
+        return int(part.get("step") or 0), {i: rows.get(i, []) for i in ids}
+
+    def _all(self, ids, start, end):
+        """Every value from start to end: (step, {id: rows})."""
+        per_call = PER_CALL_DETAIL if end - start <= DETAIL_SPAN else PER_CALL
+        step, got, single = 0, {}, []
+        for i in range(0, len(ids), per_call):
+            part = ids[i:i + per_call]
+            answered, rows = self._data(part, start, end, FINE if step == FINE else 0)
+            got.update(rows)
+            if answered == FINE and step != FINE:
+                for earlier in single:       # these came value by value: one graph, one step
+                    got.update(self._data(earlier, start, end, FINE)[1])
+            single.append(part)
+            step = answered
+        return step, got
+
+    def _new(self, ids, start, end):
+        """What came since the last read, added to it: (step, {id: rows}); None: not possible."""
+        kept = self.kept
+        if (not kept or end - start > DETAIL_SPAN or start < kept["start"]
+                or not 0 <= end - kept["end"] <= NEW_WITHIN or set(ids) != set(kept["rows"])):
+            return None
+        step = kept["step"]
+        since = kept["end"] - OVERLAP
+        if step:
+            since = since // step * step
+        got = {}
+        for i in range(0, len(ids), PER_CALL_DETAIL):
+            answered, rows = self._data(ids[i:i + PER_CALL_DETAIL], since, end, step)
+            if answered != step:             # the NAS changed between values and means
+                return None
+            got.update(rows)
+        return step, {i: [p for p in kept["rows"][i] if start - step <= p[0] < since] + got[i] for i in ids}
+
     def read(self, start, end):
         """(step, {(room, name): rows}) or None.
 
         step 0: rows are [time, value], every stored point (periods up to 2 days).
-        Otherwise rows are [time, mean, lowest, highest] per hour (3600) or day (86400).
+        Otherwise rows are [time, mean, lowest, highest] per 5 minutes (300, a
+        period up to 2 days with very many points), hour (3600) or day (86400).
         """
+        start, end = int(start), int(end)
         with self.lock:
             if self.blocked:
                 return None
@@ -165,16 +223,12 @@ class NasHistory:
             try:
                 series = self._series()
                 ids = sorted(series)
-                step, out = 0, {}
-                per_call = PER_CALL_DETAIL if end - start <= DETAIL_SPAN else PER_CALL
-                for i in range(0, len(ids), per_call):
-                    part = self._ask({"op": "data", "ids": ids[i:i + per_call], "from": int(start), "to": int(end)})
-                    step = int(part.get("step") or 0)
-                    for sid, rows in (part.get("series") or {}).items():
-                        if int(sid) in series and rows:
-                            out[series[int(sid)]] = rows
+                live = end - start <= DETAIL_SPAN and end >= time.time() - LIVE
+                step, rows = (live and self._new(ids, start, end)) or self._all(ids, start, end)
+                if live:
+                    self.kept = {"start": start, "end": end, "step": step, "rows": rows}
                 self.problem = None
-                return step, out
+                return step, {series[i]: r for i, r in rows.items() if r}
             except NasError as e:
                 self.problem = str(e)
             except (OSError, ValueError, KeyError, TypeError) as e:

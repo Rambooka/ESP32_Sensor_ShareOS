@@ -64,9 +64,19 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   at a time (a day of 12 series: 3 calls, 33,000 points, about 40 s while
   the dense points are there; a session stayed valid through it). A
   dashboard that was started before that change has the old code until it
-  is started again. SensorBoard on the NAS still
-  asks all series at once on Day. Added to the GitHub issue as a comment
+  is started again. SensorBoard on the NAS asked all series at once on Day
+  up to 1.0.1. Added to the GitHub issue as a comment
   (2027-01-01, on the user's request; issue 374, comment 8278864903).
+- **SensorBoard 1.1.0** (tag `sensorboard-v1.1.0` in the apps repository,
+  on `origin/main` there; our local branch does not have it) is upstream's
+  answer to that issue: a day in parts of 8 series, only the new values
+  every minute, "loading …" while a period loads, and means of 5 minutes
+  for a day with very many values (that last part needs ShareOS
+  0.4.0-beta.8). Whether 1.1.0 is installed on the NAS is not known. Its
+  changes were brought to our dashboard on 2027-01-02 (`tools/nas.py`,
+  `tools/sensorboard.html`; see "Tools"), tried against the real NAS: the
+  first day about 60 s (mould check and page one after the other), the
+  refresh after it 13 s.
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
@@ -490,7 +500,8 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   29,000 points); not checked on the box. Also: every `data` reads the whole
   26-hour file first (about 6 s even for 10 minutes of one series),
   `list`/`data` take an exclusive lock, a question the CGI gave up on still
-  runs to its end, and SensorBoard asks the whole day again every minute.
+  runs to its end, and SensorBoard up to 1.0.1 asks the whole day again
+  every minute.
   A question without an answer also ends every sign-in of the web interface
   (see "Where things stand"). Never ask for more than about 25,000 points
   in one `data` call.
@@ -608,7 +619,17 @@ the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
   or `{"op": "data", "ids", "from", "to"}` (at most 16 ids per call; `read()` takes 4 per call for spans up to
   2 days, see "The NAS side"). Answers:
   up to 2 days every point `[t, value]` (`step` 0), up to 100 days hourly, else
-  daily `[t, mean, min, max]`. Needs the SensorBoard app installed on the NAS
+  daily `[t, mean, min, max]`. From ShareOS 0.4.0-beta.8 a span up to 2 days
+  with more than 12,000 points comes as means of 5 minutes (`step` 300, same
+  row form), and `"step": 300` in the question asks for them; `_all()` then
+  asks the parts it already has again, so all series have one step. `"step"`
+  is only sent when it is 300: older versions were not tried with it.
+  A read that ends now is kept (`kept`), and the next one asks only from
+  120 s before its end and adds that (`_new()`, as SensorBoard 1.1.0 does):
+  this serves the page's minute refresh and the mould check. A changed
+  series list, another step in the answer or a gap of 12 hours reads the
+  whole period again; an earlier period is always read whole and not kept.
+  Needs the SensorBoard app installed on the NAS
   and released to the account. The grant also opens that account's folders:
   keep it in memory only. A refused sign-in must not be retried (the NAS locks
   an account for 10 minutes after 5 wrong passwords).
@@ -655,8 +676,11 @@ the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
   read the console before committing.** A duplicate `const` once stopped the
   whole page and was pushed, because only the Python side had been tested.
   `node --check` on the page's script catches that kind of error in a second.
-- The first history request after a start takes about 4 s (NAS sign-in), later
-  ones 1-2 s; the page shows "Loading the history" until then.
+- The first history request after a start reads the whole day (up to a
+  minute on the NAS as it is now); the page shows "Loading the history"
+  until then. While a chosen period loads, `#when` says "loading …", the
+  graphs are dimmed (`busy()`), the minute refresh is skipped, and an answer
+  for a period the user has left is dropped (`asked`).
 - To test `tools/nas.py` without the NAS, write a small stand-in HTTP server
   in the scratchpad that answers `/ubus` and `/_shareos/cgi/sensors` in the
   formats above.

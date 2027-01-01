@@ -75,6 +75,7 @@ th, td { text-align: right; padding: 4px 8px; border-top: 1px solid var(--grid);
 th { color: var(--text-2); font-weight: 500; }
 th:first-child, td:first-child { text-align: left; }
 .note { color: var(--text-2); margin: 0 0 16px; }
+#charts[aria-busy="true"] { opacity: .5; transition: opacity .2s .3s; }
 #firmware { margin-top: 20px; }
 #firmware td:last-child, #firmware th:last-child { text-align: right; }
 #firmware td, #firmware th { text-align: left; }
@@ -181,6 +182,7 @@ if (!SPAN[range]) range = "day";
 let end = 0;                      // 0: up to now
 let rooms = [];                   // fixed order: a room keeps its colour
 let history = null;
+let asked = 0, loading = false;   // the number of the last history request; a chosen period is loading
 const hidden = new Set(JSON.parse(localStorage.getItem("hidden") || "[]"));
 const tables = new Set();         // charts with the table open
 
@@ -656,7 +658,7 @@ function drawControls() {
   box.replaceChildren();
   for (const [key, label] of RANGES) {
     const b = el("button", { "aria-pressed": String(key === range) }, label);
-    b.onclick = () => { range = key; end = 0; localStorage.setItem("range", key); drawControls(); loadHistory(); };
+    b.onclick = () => { range = key; end = 0; localStorage.setItem("range", key); drawControls(); loadHistory(true); };
     box.append(b);
   }
   $("fwd").disabled = !end;
@@ -675,32 +677,49 @@ async function loadState() {
   }
 }
 
-async function loadHistory() {
+// While another period is loading, the page says so and the old graphs are dimmed.
+function busy(on) {
+  loading = on;
+  $("charts").setAttribute("aria-busy", String(on));
+  if (on) $("when").textContent = "loading …";
+}
+
+// fresh: another period was chosen. Without it, the period shown is only brought up to date.
+async function loadHistory(fresh) {
+  const my = ++asked;
+  if (fresh) busy(true);
   try {
     const q = `range=${range}` + (end ? `&end=${end}` : "");
-    history = await (await fetch("/api/history?" + q)).json();
+    const got = await (await fetch("/api/history?" + q)).json();
+    if (my !== asked) return;              // another period was chosen meanwhile
+    history = got;
     rooms = history.rooms;
+    busy(false);
     const a = new Date(history.from * 1000), b = new Date((history.to - 1) * 1000);
     $("when").textContent = range === "day" ? `${dayMonth(a)} ${clock(a)} – ${dayMonth(b)} ${clock(b)}` : `${dayMonth(a)} – ${dayMonth(b)}`;
     $("csv").href = "/api/export.csv?" + q;
     drawCharts();
-  } catch (e) { /* loadState shows the message */ }
+  } catch (e) {                            // loadState shows the message
+    if (my === asked && loading) { busy(false); $("when").textContent = ""; }
+  }
 }
 
-$("back").onclick = () => { end = (end || Math.floor(Date.now() / 1000)) - SPAN[range]; drawControls(); loadHistory(); };
+$("back").onclick = () => { end = (end || Math.floor(Date.now() / 1000)) - SPAN[range]; drawControls(); loadHistory(true); };
 $("fwd").onclick = () => {
   end += SPAN[range];
   if (end >= Date.now() / 1000) end = 0;
-  drawControls(); loadHistory();
+  drawControls(); loadHistory(true);
 };
 let resizeTimer;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawCharts, 150); });
 
 drawControls();
-loadState().then(() => { loadHistory(); loadAlerts(); });
+loadState().then(() => { loadHistory(true); loadAlerts(); });
 loadOta();
 setInterval(loadState, 5000);
-setInterval(() => { if (!end) loadHistory(); }, 60000);
+// every minute the program fetches only the new values from the NAS (nas.py);
+// a NAS that needs long for a period is not asked again meanwhile
+setInterval(() => { if (!end && !loading) loadHistory(); }, 60000);
 </script>
 </body>
 </html>
