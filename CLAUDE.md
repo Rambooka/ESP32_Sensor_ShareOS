@@ -11,16 +11,20 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2027-01-01)
 
-- Released firmware: **v1.3.1** (tags `v1.0.0` to `v1.3.1`).
-- **Not released yet:** the Firmware Store work (identity in flash, type
-  builds, the board's web server, `tools/release.py`; see "Firmware Store").
-  It is meant to become v1.4.0; the app's texts and the README already say
-  "v1.4.0 or newer". Until it is tagged, `firmware_version()` gives a `+` or
-  `-N-g...` version.
-- `ray-office` runs a trial **type build** of that work (`v1.3.1+`, sent
-  through the app on 2027-01-01). `hannah-bedroom` and `lounge-room` still run
-  v1.3.1: no web server, so the store cannot see them until they get one
-  update from the PC with the new firmware (`python tools/ota.py <room>`).
+- Released firmware: **v1.4.0** (tags `v1.0.0` to `v1.4.0`). v1.4.0 is the
+  Firmware Store release: identity in flash, type builds, the board's web
+  server, `tools/release.py` (see "Firmware Store").
+- All three boards run v1.4.0 as **room builds**, sent from the PC on
+  2027-01-01. Each answers `GET /info` and holds the approval key, so the
+  store can see and update them.
+- Store files of v1.4.0 for the two types in use are in `dist/firmware/`
+  (not in git): `sensorfw-esp32s3-am2302-v1.4.0.bin` and
+  `sensorfw-esp32s3-dht11-v1.4.0.bin`. Not uploaded to a store yet.
+- The Firmware Store app is committed in the apps repository on the local
+  branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
+  no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
+  Do not push there. The package is `dist/sensorboard-firmwarestore-1.0.0.sapp`
+  in that repository; it has not been installed on the real NAS yet.
 - Three boards are live, all S3, updated over WiFi:
 
   | Room | Sensor | IP | COM port when on USB |
