@@ -11,7 +11,14 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2027-01-01)
 
-- Released firmware: **v1.5.1** (tags `v1.0.0` to `v1.5.1`). v1.4.0 was the
+- Released firmware: **v1.5.2** (tags `v1.0.0` to `v1.5.2`): the boards
+  publish every 2.5 minutes instead of every 30 s, because the NAS could not
+  hand out a day of history any more (see "The NAS side"; reported as
+  https://github.com/UniqueDroid/ShareOS/issues/374, posted on the user's
+  request through the GitHub API). The dense points of before age out of the
+  NAS's day within 24 hours; the Day view of SensorBoard should work again
+  about 8 hours after the update (2027-01-01 23:05). Not seen yet.
+- Earlier releases: v1.4.0 was the
   Firmware Store release (identity in flash, type builds, the board's web
   server, `tools/release.py`); v1.5.0 added the rules that switch Tuya
   devices (`src/rules.h`); v1.5.1 adds the status page on the board
@@ -19,14 +26,25 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   fixes in `rules.h` (a new set is written to flash before it is used; a
   switched-off rule and a rule still active after a restart report the
   right state at once).
-- All three boards run v1.5.1 as **room builds**, sent from the PC on
-  2027-01-01 (20:40). Each answers `GET /info` and holds the approval key,
+- All three boards run v1.5.2 as **room builds**, sent from the PC on
+  2027-01-01 (23:05). `ray-office` was seen publishing 151 s apart. Each answers `GET /info` and holds the approval key,
   so the apps can see them. The page was opened on all three in the Browser
   pane: `http://192.168.1.195/`, `.95/`, `.77/`.
 - Store files for the two types in use are in `dist/firmware/` (not in git),
-  v1.4.0, v1.5.0 and v1.5.1: `sensorfw-esp32s3-am2302-<v>.bin` and
+  v1.4.0 to v1.5.2: `sensorfw-esp32s3-am2302-<v>.bin` and
   `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
-  v1.4.0 pair on the NAS; the v1.5.0 and v1.5.1 pairs are not uploaded.
+  v1.4.0 pair on the NAS, and v1.5.1 as well (their report, 2027-01-01
+  evening); whether the v1.5.0 pair was uploaded is not known, and the
+  v1.5.2 pair is not uploaded. v1.5.1 also
+  has a GitHub Release with the two files attached (made on the user's
+  request; `gh` is not installed, it went through the GitHub API with
+  git's stored sign-in). The other tags have no Release entry.
+- The Firmware Store showed the user "The Firmware Store is opened from
+  ShareOS: it keeps its files in a folder of the box." with 0 sensors
+  (2027-01-01, about 22:55): the page had no grant for the folders (`FS`
+  was null). Opening it again from the ShareOS desktop is the way out. It
+  happened while day questions the NAS could not answer were running;
+  whether that is why ShareOS gave no grant is a guess.
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
@@ -241,11 +259,17 @@ the file back and check `git status` shows it unchanged.
   (`READ_INTERVAL_MS`), and prints each reading: `RH=60.8 %  T=24.6 C`. The
   user asked for 1 s sampling; a DHT gives a new value every 2 s at most (the
   Adafruit library returns its cached value sooner), so 2 s is the limit there.
-- Publishes every 30 s (`PUBLISH_INTERVAL_MS`) the **mean of the last 30 s**
-  (`AVERAGE_MS`; `meanAdd()` / `meanOf()`, one slot per read, 15 or 30 slots),
-  with two decimals; rssi is averaged too. Prints
-  `-> published RH=60.81 %  T=24.63 C (mean of 15, WiFi -58 dBm)`. 30 s is the
-  finest interval the NAS stores, so publishing faster gains nothing.
+- Publishes every 2.5 minutes (`PUBLISH_INTERVAL_MS` 150000; the user asked
+  for this on 2027-01-01) the **mean of the last 30 s** (`AVERAGE_MS`;
+  `meanAdd()` / `meanOf()`, one slot per read, 15 or 30 slots), with two
+  decimals; rssi is averaged too. Prints
+  `-> published RH=60.81 %  T=24.63 C (mean of 15, WiFi -58 dBm)`. Up to
+  v1.5.1 it was every 30 s, the finest interval the NAS stores; that many
+  points broke the NAS's day history (see "The NAS side"). Do not go back
+  below about 2 minutes without checking that. The rules, `/info` and the
+  board's page use the current 30 s means and do not wait for a publish.
+- The dashboard's offline alert is "nothing heard for `offline_minutes`"
+  (default 5): that is two publishes now, so do not set it below 5.
 - The loop never blocks for long: WiFi reconnects by itself, MQTT is retried
   every 5 s with a 3 s socket timeout. Keep new code non-blocking.
 - A failed sensor read puts `NAN` in its slot and is left out of the mean; with
@@ -432,6 +456,20 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   `.../sensor/<name>/state` topics are accepted too.
 - At most one point per series per 30 s is kept. History: single values 31 days,
   hourly min/avg/max 25 months, daily for good.
+- The NAS's history cannot hand out many points (measured 2027-01-01 with
+  3 boards, 12 series at one point per 30 s). `data` for a day of 10 series
+  (28,098 points) answers in 15 s; 11 or 12 series get **no answer**, and
+  the CGI says 400 `invalid values` after its 60 s. That is what SensorBoard
+  shows on Day as "The history cannot be read: invalid values" (the user's
+  phone). Likely the answer is too big for a ubus message (1 MiB, about
+  29,000 points); not checked on the box. Also: every `data` reads the whole
+  26-hour file first (about 6 s even for 10 minutes of one series),
+  `list`/`data` take an exclusive lock, a question the CGI gave up on still
+  runs to its end, and SensorBoard asks the whole day again every minute.
+  Reported as https://github.com/UniqueDroid/ShareOS/issues/374; the text
+  is `docs/shareos-sensors-history-report.md`. This is why the boards
+  publish every 2.5 minutes from v1.5.2 on: a day of 12 series is then about
+  7,000 points.
 - Services > MQTT lists the latest values. Graphs are in the **SensorBoard** app
   from the NAS app store; its source is at
   `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard`. It picks label and unit from
