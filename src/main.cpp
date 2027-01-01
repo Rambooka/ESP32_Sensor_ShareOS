@@ -24,8 +24,8 @@
 //               serves every board of that type. These are the files of the
 //               Firmware Store app on the NAS.
 //
-// What is published is the mean of the last 30 s of readings, not single
-// readings, so the graphs are smooth.
+// What is published, every 2.5 minutes, is the mean of the last 30 s of
+// readings, not single readings, so the graphs are smooth.
 //
 // MQTT topics (plain numbers, retained), as the ShareOS sensor history expects:
 //   sensors/<room>/temperature   e.g. 24.63
@@ -95,7 +95,10 @@
 #endif
 #define AVERAGE_MS 30000          // published values are the mean of this much time
 #define AVERAGE_SLOTS (AVERAGE_MS / READ_INTERVAL_MS)   // readings in the mean: 30, or 15 for a DHT
-#define PUBLISH_INTERVAL_MS 30000 // the NAS keeps at most one point per 30 s
+// The NAS would keep a point every 30 s, but its history gets slow with that
+// many: a day of 12 series took it over 20 s to hand out. 2.5 minutes is
+// plenty for a room. The rules and the board's own page do not wait for it.
+#define PUBLISH_INTERVAL_MS 150000
 #define RETRY_INTERVAL_MS 5000    // between MQTT connection attempts
 
 // Status LED and the name the board reports, by the chip the room is built for

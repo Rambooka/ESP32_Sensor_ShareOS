@@ -69,8 +69,8 @@ def wait_online(host, port, room, password, seconds=90):
 
         def got(topic, payload, retained):
             # Retained messages are from before the update and prove nothing.
-            # Anything fresh was sent by the restarted board; it sends a reading
-            # at least every 30 s.
+            # Anything fresh was sent by the restarted board: its status,
+            # address and first values go out as soon as it is connected.
             if not retained and payload != "offline":
                 seen["online"] = True
                 return True

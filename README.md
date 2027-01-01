@@ -576,7 +576,7 @@ letter.
 ## What a board sends
 
 The sensor is read every 2 seconds (an AHT20+BMP280 every second) and each
-reading is printed on serial. What is published every 30 seconds is the **mean
+reading is printed on serial. What is published every 2.5 minutes is the **mean
 of the last 30 seconds of readings**, not a single reading, so the graphs are
 smooth: 15 readings with an AM2302, DHT22 or DHT11, 30 with an AHT20+BMP280.
 The WiFi signal is averaged the same way. Published as plain retained numbers:
@@ -594,7 +594,11 @@ The WiFi signal is averaged the same way. Published as plain retained numbers:
 | `sensors/<room>/sensor_type` | the sensor the firmware is built for, for example `AM2302` (text) |
 | `sensors/<room>/status` | `online`, or `offline` once the board drops off |
 
-30 seconds is the finest interval the NAS stores.
+Up to v1.5.1 the boards published every 30 seconds, the finest interval the
+NAS stores. With three boards that made the NAS's history too slow: the Day
+view of SensorBoard stopped working. Every 2.5 minutes is a fifth of the
+points and still plenty for a room. The rules on a board and the board's own
+page do not wait for it: they use the current values.
 
 - The **dew point** is the temperature at which the room's air would start to
   form condensation. A surface colder than that (a window, an outside wall)
@@ -624,7 +628,7 @@ The onboard RGB LED shows what the board is doing:
 | Red, blinking slowly | No WiFi |
 | Yellow, blinking quickly | WiFi connected, MQTT broker not connected |
 | Green, steady and dim | Connected to WiFi and the broker |
-| Blue flash | A reading was just published (every 30 seconds) |
+| Blue flash | A reading was just published (every 2.5 minutes) |
 | Magenta flash | The sensor did not answer |
 | White, blinking quickly for 10 seconds | "Blink its LED" in the Firmware Store, to find the board |
 
@@ -636,7 +640,7 @@ no colours, so they show the same states as patterns:
 | Slow blink (1 per second) | No WiFi |
 | Fast blink | WiFi connected, MQTT broker not connected |
 | Dark | Connected to WiFi and the broker |
-| Short flash | A reading was just published (every 30 seconds) |
+| Short flash | A reading was just published (every 2.5 minutes) |
 | Long flash (1 second) | The sensor did not answer |
 
 Settings at the top of `src/main.cpp`:
