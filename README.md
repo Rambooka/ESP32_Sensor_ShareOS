@@ -238,9 +238,10 @@ place of a COM port:
 The ShareOS app **SensorBoard Firmware Store** keeps the firmware on the NAS and
 sends it to the boards from the browser: one row per firmware type, approval
 before anything is sent, an Update button per sensor, and a history of every
-step. Its source is in the ShareOS-Apps repository
-(`apps/sensorboard-firmwarestore`); install its `.sapp` under APPS > Store >
-Install package.
+step. Its source is in this repository under
+[`shareos-apps/apps/sensorboard-firmwarestore`](shareos-apps/apps/sensorboard-firmwarestore);
+build its `.sapp` as [`shareos-apps/README.md`](shareos-apps/README.md) says
+and install it under APPS > Store > Install package.
 
 How the pieces fit:
 
@@ -304,8 +305,8 @@ on; when it is back below 20 °C, switch it off; only between 17:00 and 05:00.*
 The rules run on the board, which talks to the device over the home network,
 so they go on working while the NAS and the PC are off.
 
-The rules are set up in the ShareOS app **SensorBoard Logic** (source in the
-ShareOS apps repository under `apps/sensorboard-logic`): it takes the devices
+The rules are set up in the ShareOS app **SensorBoard Logic** (source in
+[`shareos-apps/apps/sensorboard-logic`](shareos-apps/apps/sensorboard-logic)): it takes the devices
 from the TuyaPulse app, has an editor for the rules, sends them to the board
 and shows how each rule stands and what it did.
 
@@ -682,6 +683,7 @@ Settings at the top of `src/main.cpp`:
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
 | `tools/release.py` | Builds the firmware files for the Firmware Store, one per type |
 | `tools/nas.py` | Reads the history the NAS keeps, for the dashboard |
+| `shareos-apps/` | The two ShareOS apps (Firmware Store, SensorBoard Logic) and the script that packs them |
 | `tools/alerts.py` | The dashboard's alerts: limits, offline check, Windows notifications |
 | `tools/mould.py` | Mould risk of a room from its last 24 hours of humidity |
 | `tools/common.py` | Settings and the small MQTT client the tools share |

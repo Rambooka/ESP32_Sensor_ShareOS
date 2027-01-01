@@ -77,8 +77,18 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   `tools/sensorboard.html`; see "Tools"), tried against the real NAS: the
   first day about 60 s (mould check and page one after the other), the
   refresh after it 13 s.
-- The Firmware Store app is committed in the apps repository on the local
-  branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
+- **Our two ShareOS apps live in this repository since 2027-01-02**, under
+  `shareos-apps/` (the user's decision; see "ShareOS apps in this
+  repository"). They were copied from the apps repository
+  (`D:\Projects\NAS\ShareOS-Apps`, local branch
+  `Add_Sonsorboard_SensorFirmware`, commit `b64799d`), where five local
+  commits still hold them; that copy is no longer the one to change.
+  Packages built here are byte for byte the ones installed on the NAS
+  (Firmware Store 1.0.2, SensorBoard Logic 1.0.1). They are not in the
+  ShareOS app store; that would need a pull request to
+  `UniqueDroid/ShareOS-Apps` from a fork (not asked for).
+- The Firmware Store app was first committed in the apps repository on the
+  local branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
   Do not push there. The user installed 1.0.0 on the real NAS on 2027-01-01
   (their screenshot: it found `hannah-bedroom` and `lounge-room`) and
@@ -160,6 +170,7 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | `tools/alerts.py` | `Alerts`: limits per room, offline check, log, Windows notifications (`notify()`) |
 | `tools/mould.py` | `mould_risk()`: level from the hours at 70 % / 80 % humidity in the last 24 h |
 | `Dashboard.bat` | Double-click starter for the dashboard |
+| `shareos-apps/` | The ShareOS apps Firmware Store and SensorBoard Logic, with the script that packs them |
 | `.claude/launch.json` | Starts the dashboard for the Browser pane (`sensorboard`, port 8765) |
 
 ## Build, flash, monitor
@@ -516,10 +527,26 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   `humidity`, `pressure`, `rssi`, `dewpoint`, `co2`, `battery`, `voltage` and
   more. Name any new topic to match that list.
 
+## ShareOS apps in this repository (`shareos-apps/`)
+
+- Layout as in the apps repository, so its build script runs unchanged:
+  `shareos-apps/apps/<id>/` (`app.json`, `files/`, `CHANGELOG.md`,
+  `README.md`), `shareos-apps/tools/build.py`, packages in
+  `shareos-apps/dist/` (not in git: the `dist/` line of `.gitignore`).
+- `tools/build.py` is upstream's file, unchanged, under GPL v2
+  (`shareos-apps/COPYING`). To take a newer one, copy it again; do not edit
+  it here. This repository has no licence file of its own.
+- `shareos-apps/.gitattributes` keeps every file there with LF line ends.
+  Git on this PC has `core.autocrlf` on; with CRLF in the files the
+  packages come out different (seen when the copy was first made with
+  `git archive`).
+- A new version of an app: raise `version` in its `app.json`, add the
+  section to its `CHANGELOG.md`, build, and the user installs the package.
+- Firmware versions do not change with commits here (`FIRMWARE_PATHS`).
+
 ## Firmware Store (ShareOS app)
 
-Source: `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard-firmwarestore`
-(another git repository; branch `Add_Sonsorboard_SensorFirmware`). Files:
+Source: `shareos-apps/apps/sensorboard-firmwarestore`. Files:
 `app.json`, `files/index.html`, `style.css`, `app.js` (all logic), `wiring.js`
 (`fwWiring(type)`: the breadboard pictures as SVG), `sha256.js`
 (`fwSha256`, `fwHmacSha256`; plain JS because `crypto.subtle` does not exist
@@ -549,9 +576,10 @@ outside its folder except the ShareOS SDK (`/_shareos/app.js`, `theme.css`).
   rows, where 3V3, GND, GPIO 4 and 5 are) and to `CHIPS` / `PARTS` in
   `app.js`, next to the tables named under "Update safety check".
 - Checks before calling a change done: `node --check` on the three scripts,
-  `python tools/build.py --check` in the apps repository, and the page loaded
-  in the browser with the console read. `python tools/build.py
-  sensorboard-firmwarestore` writes `dist/sensorboard-firmwarestore-<v>.sapp`.
+  `python shareos-apps/tools/build.py --check`, and the page loaded
+  in the browser with the console read. `python shareos-apps/tools/build.py
+  sensorboard-firmwarestore` writes
+  `shareos-apps/dist/sensorboard-firmwarestore-<v>.sapp`.
 - To try it without the NAS, write a stand-in server in the scratchpad: it
   serves the app's `files/` under `/sensorboard-firmwarestore/`, the real
   `/_shareos/app.js` and `theme.css` from the ShareOS source, and answers
@@ -567,8 +595,7 @@ outside its folder except the ShareOS SDK (`/_shareos/app.js`, `theme.css`).
 
 ## SensorBoard Logic (ShareOS app)
 
-Source: `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard-logic` (same
-repository and branch as the Firmware Store; local commits only). Files:
+Source: `shareos-apps/apps/sensorboard-logic`. Files:
 `app.json` (permissions `files`, `sensors`, `tuya`, `status`),
 `files/index.html`, `style.css`, `app.js` (all logic), `sha256.js` (copy of
 the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
@@ -727,14 +754,15 @@ uncommitted changes. Consequences:
   push hangs, it is waiting on a GitHub sign-in window; stop it and ask the user
   to push. A push that ends with "Empty reply from server" is a passing
   network fault: try again after a few seconds.
-- **ShareOS apps (`D:\Projects\NAS\ShareOS-Apps`): commit locally only.**
-  A finished change to our apps there (`sensorboard-firmwarestore`,
-  `sensorboard-logic`) is committed on the local branch
-  `Add_Sonsorboard_SensorFirmware` without asking again (the user's
-  standing instruction, repeated 2027-01-01). Never push that repository,
+- **ShareOS apps:** our two apps (`sensorboard-firmwarestore`,
+  `sensorboard-logic`) are changed in `shareos-apps/` of this repository
+  and follow its Git rule above. The built `shareos-apps/dist/*.sapp` is
+  what the user installs on the NAS by hand.
+- **The apps repository (`D:\Projects\NAS\ShareOS-Apps`): never push it**,
   never open a pull request for it and never push a tag: it belongs to
-  `UniqueDroid/ShareOS-Apps` and the user has no write access. The built
-  `dist/*.sapp` is what the user installs on the NAS by hand.
+  `UniqueDroid/ShareOS-Apps` and the user has no write access. Its local
+  branch `Add_Sonsorboard_SensorFirmware` holds the apps as they were on
+  2027-01-02; do not change them there any more.
 - **Passwords the user types in chat** (it happened with the NAS account): put
   them into `secrets.ini` and nowhere else, and do not repeat them.
 - **C++ brace style:** opening brace of a *function* on its own line; braces of

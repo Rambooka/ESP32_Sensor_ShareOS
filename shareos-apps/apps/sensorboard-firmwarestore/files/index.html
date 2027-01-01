@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SensorBoard Firmware Store</title>
+  <link rel="stylesheet" href="/_shareos/theme.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="sos-app">
+  <header class="bar">
+    <h1>Firmware Store</h1>
+    <div class="seg" id="tabs" role="group" aria-label="View">
+      <button data-tab="sensors">Sensors</button>
+      <button data-tab="firmware">Firmware</button>
+      <button data-tab="history">History</button>
+    </div>
+    <div class="chips" id="chips" role="status"></div>
+    <div class="tools">
+      <button id="find">Find sensors</button>
+      <button id="upload" class="primary">Upload firmware</button>
+      <button id="settings" title="Settings" aria-label="Settings">⚙</button>
+    </div>
+  </header>
+
+  <div id="note" class="note" hidden></div>
+  <div id="busy" class="note busy" role="status" hidden></div>
+
+  <main>
+    <section id="tab-sensors" aria-label="Sensors">
+      <div class="totals" id="totals"></div>
+      <div class="panel">
+        <div class="scroll"><table>
+          <thead><tr><th>Sensor</th><th>Firmware type</th><th>Running</th><th>Approved</th><th>State</th><th></th></tr></thead>
+          <tbody id="sensor-rows"></tbody>
+        </table></div>
+        <p class="hint" id="sensor-hint"></p>
+      </div>
+    </section>
+
+    <section id="tab-firmware" aria-label="Firmware" hidden>
+      <div class="panel">
+        <h2>One row per firmware type</h2>
+        <div class="scroll"><table>
+          <thead><tr><th>Type</th><th>Wiring</th><th>Approved</th><th>Waiting</th><th>Sensors</th><th>Release notes</th><th></th></tr></thead>
+          <tbody id="type-rows"></tbody>
+        </table></div>
+        <p class="hint">A firmware is sent to a sensor only after it was approved here. Approving asks for the approval password; every sensor checks that approval itself before it takes the file.</p>
+      </div>
+    </section>
+
+    <section id="tab-history" aria-label="History" hidden>
+      <div class="panel">
+        <div class="row">
+          <h2>History</h2>
+          <label class="inline">Show <select id="history-filter"></select></label>
+          <button id="history-csv" class="right">CSV export</button>
+        </div>
+        <div class="scroll"><table>
+          <thead><tr><th>When</th><th>Who</th><th>What</th><th>Firmware</th><th>Sensor</th><th>Details</th></tr></thead>
+          <tbody id="history-rows"></tbody>
+        </table></div>
+        <p class="hint" id="history-hint"></p>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="dlg" aria-labelledby="dlg-title">
+    <form method="dialog" id="dlg-form">
+      <h2 id="dlg-title"></h2>
+      <div id="dlg-body"></div>
+      <p id="dlg-error" class="error" role="alert" hidden></p>
+      <div class="actions" id="dlg-actions"></div>
+    </form>
+  </dialog>
+
+  <input type="file" id="file" accept=".bin,application/octet-stream" multiple hidden>
+
+  <script src="/_shareos/app.js"></script>
+  <script src="sha256.js"></script>
+  <script src="wiring.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
