@@ -52,6 +52,9 @@
 //   blue flash                / short flash    a reading was published
 //   magenta flash             / 1 s flash      the sensor did not answer
 //   white, blinking quickly   / quick blink    "identify" was pressed in the store
+//
+// Rules (ESP32 boards): the board's own values switch Tuya devices in the home
+// network, see rules.h.
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -74,6 +77,7 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include <mbedtls/md.h>
+#define HAVE_RULES 1              // rules that switch Tuya devices: rules.h (not on the ESP8266)
 #endif
 
 #define DHT_PIN 4                 // AM2302 / DHT11 data: GPIO 4 (NodeMCU: pin D2)
@@ -561,6 +565,15 @@ static void startOta()
 
 static char keyId[9] = "";   // tells the app which approval password this board has, without giving it away
 
+#ifdef HAVE_RULES
+// in rules.h, further down
+static int rulesCount();
+static int rulesActive();
+static bool clockSet();
+static void rulesWebBegin();
+static void rulesNetBegin();
+#endif
+
 static struct {
   bool seen;             // a file arrived with this request
   bool ok;               // nothing wrong so far
@@ -578,14 +591,20 @@ static void webAllow()
 
 static void webInfo()
 {
-  char body[512];
-  snprintf(body, sizeof(body),
+  char body[640];
+  int len = snprintf(body, sizeof(body),
            "{\"app\":\"sensorfw\",\"room\":\"%s\",\"type\":\"%s\",\"version\":\"%s\",\"build\":\"" FW_BUILD "\",\"chip\":\"%s\","
            "\"sensor\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptime\":%lu,\"heap\":%lu,"
-           "\"mqtt\":%s,\"key\":\"%s\"}",
+           "\"mqtt\":%s,\"key\":\"%s\"",
            ident.room, FW_TYPE, FW_VERSION, CHIP_NAME, SENSOR_NAME, WiFi.localIP().toString().c_str(),
            WiFi.macAddress().c_str(), (int)WiFi.RSSI(), (unsigned long)(millis() / 1000),
            (unsigned long)ESP.getFreeHeap(), mqtt.connected() ? "true" : "false", keyId);
+#ifdef HAVE_RULES
+  // "rules" is only there on a firmware that can run rules
+  len += snprintf(body + len, sizeof(body) - len, ",\"rules\":%d,\"rules_active\":%d,\"clock\":%s", rulesCount(),
+                  rulesActive(), clockSet() ? "true" : "false");
+#endif
+  snprintf(body + len, sizeof(body) - len, "}");
   webAllow();
   web.sendHeader("Cache-Control", "no-store");
   web.send(200, "application/json", body);
@@ -755,6 +774,10 @@ static void startWeb()
   web.on("/info", HTTP_GET, webInfo);
   web.on("/identify", HTTP_POST, webIdentify);
   web.on("/update", HTTP_POST, webUpdateDone, webUpdatePart);
+#ifdef HAVE_RULES
+  rulesWebBegin();
+  rulesNetBegin();
+#endif
   web.onNotFound(webOther);
   web.begin();
 }
@@ -857,6 +880,10 @@ static bool publishMeans()
   return true;
 }
 
+#ifdef HAVE_RULES
+#include "rules.h"
+#endif
+
 void setup()
 {
 #if ARDUINO_USB_CDC_ON_BOOT
@@ -873,6 +900,9 @@ void setup()
 #endif
   setLed(0, 0, 0);          // off, whatever it showed before a reset
   identityBegin();
+#ifdef HAVE_RULES
+  if (identified) rulesBegin();
+#endif
 
   if (identified) {
     WiFi.mode(WIFI_STA);
@@ -941,4 +971,14 @@ void loop()
       lastPublish = now;
     }
   }
+
+#ifdef HAVE_RULES
+  // the rules see the same means that are published, with or without a broker
+  if (now - lastRuleRun >= RULE_INTERVAL_MS) {
+    lastRuleRun = now;
+    float rh = meanOf(meanRh), degC = meanOf(meanDegC);
+    float values[RULE_VALUE_COUNT] = { degC, rh, dewPoint(degC, rh), meanOf(meanHpa), meanOf(meanRssi) };
+    rulesRun(values);
+  }
+#endif
 }

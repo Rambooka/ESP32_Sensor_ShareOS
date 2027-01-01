@@ -23,8 +23,25 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
-  Do not push there. The package is `dist/sensorboard-firmwarestore-1.0.0.sapp`
-  in that repository; it has not been installed on the real NAS yet.
+  Do not push there. The user installed 1.0.0 on the real NAS on 2027-01-01
+  (their screenshot: it found `hannah-bedroom` and `lounge-room`) and
+  approved the two v1.4.0 files there with the approval password (their
+  report, same day). 1.0.1 (wider Versions
+  window) is built as `dist/sensorboard-firmwarestore-1.0.1.sapp` and
+  committed there, also only locally.
+- **Rules that switch Tuya devices ("SensorBoard Logic") are built, not
+  released** (2027-01-01). Firmware part: `src/rules.h` plus a few lines in
+  `main.cpp`, **uncommitted**; `ray-office` and `hannah-bedroom` run it as
+  `v1.4.0+`, `lounge-room` is still on v1.4.0. It is meant to become
+  **v1.5.0** (the app's texts say so): commit, tag and update the boards
+  when the user asks. App part: `sensorboard-logic` 1.0.0 in the apps
+  repository, built as `dist/sensorboard-logic-1.0.0.sapp`, **not committed**
+  there yet. See "Rules that switch Tuya devices" and "SensorBoard Logic".
+- The user's test rule, to be made by them in the app on the real NAS:
+  `hannah-bedroom` → Tuya plug "Hannah Heater" (a fan is plugged into it),
+  on above 26 °C, off below 20 °C, only 17:00 to 05:00. The plug's address,
+  id and local key are in TuyaPulse's file in the admin's folder on the NAS,
+  which this PC cannot read. **No real Tuya device has been switched yet.**
 - Three boards are live, all S3, updated over WiFi:
 
   | Room | Sensor | IP | COM port when on USB |
@@ -60,7 +77,8 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | --- | --- |
 | `platformio.ini` | Shared settings in `[env]`, board sections, one `[env:<room>]` per room |
 | `scripts/room_config.py` | Pre-build script: turns the room, sensor type and `secrets.ini` into `-D` defines |
-| `src/main.cpp` | The whole firmware (single file) |
+| `src/main.cpp` | The firmware |
+| `src/rules.h` | Rules and Tuya client; included once by `main.cpp` on ESP32 builds (`HAVE_RULES`) |
 | `secrets.ini` | WiFi, broker address, one MQTT password per room. **Not in git** |
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
@@ -276,6 +294,78 @@ on another origin); `OPTIONS` answers the preflight.
 - ArduinoOTA stays, with the room's MQTT password: it is the PC's way in and
   needs no approval.
 
+### Rules that switch Tuya devices (`src/rules.h`)
+
+ESP32 only (`HAVE_RULES`; the ESP8266 has too little RAM and no mbedtls).
+Written fresh from the protocol facts; **no code from ShareOS's GPL
+`shareos-tuya.c`** (the firmware repository has no licence file). Keep it so.
+
+- `rulesRun()` is called from `loop()` every 30 s (`RULE_INTERVAL_MS`) with
+  the same means that are published: temperature, humidity, dewpoint,
+  pressure, rssi (`RULE_VALUES`, the order matters).
+- A rule: value, `above`/`below` a limit, the value it ends at (`back`), how
+  long past the limit first, minutes of the day from/to (-1: always; may go
+  over midnight), shortest on and off times, up to 2 devices at the start
+  (`then`) and 2 at the end (`after`), `dry`, `enabled`.
+- It starts when inside its hours and past the limit; it ends when the value
+  is back **or its hours are over**. Only at start and end is a device set
+  (query first; a device already as wanted is left alone). A failed set is
+  logged once and tried again at every check. `paused` or `dry`: only the
+  event `would`.
+- A new set that deletes or switches off an active rule ends it first (its
+  `after` runs once, inside the web request). Rules with the same id keep
+  their state over a new set.
+- Kept in `Preferences` (namespace `sensor`): `rules` = the text as sent,
+  `ruleact` = serial and a bit mask of the active rules, so a restart carries
+  on without switching again.
+- Clock: `configTzTime()` when WiFi first comes up; the time zone (POSIX
+  form) comes with the rules. Rules with hours wait until the clock is set.
+- Tuya local protocol, TCP 6668, versions 3.3 and 3.4 (session key
+  negotiation). Talking to a device blocks the loop for up to a few seconds;
+  an unreachable device costs about 2 s per check.
+- Limits: 8 rules, 8 devices, data points text 96 characters, rules text
+  3072 bytes (`GET /rules` reports them as `max_*`).
+
+Rules text (what the app sends; one thing per line, names percent-encoded):
+
+```
+sensorfw-rules 1
+room hannah-bedroom
+serial 1798790000
+tz NZST-12NZDT,M9.5.0,M4.1.0/3
+paused 0
+dev 0 <device id> <ip> <3.3|3.4> <local key as 32 hex digits> <name>
+rule <id> <on> <dry> <value> <above|below> <limit> <back> <for s> <from min> <to min> <min on s> <min off s> <name>
+then <rule id> <dev> {"1":true}
+after <rule id> <dev> {"1":false}
+```
+
+Web requests (same CORS headers as the others):
+
+| Request | What it does |
+| --- | --- |
+| `GET /rules` | serial, tz, paused, time, `max_*`, devices **without keys**, every rule with `state`, `active`, `pending`, `failing`, `since`, `now`, `note` |
+| `GET /rules/log` | `boot` (random per start) and the last 32 events: `n`, `time`, `up`, `rule`, `what` (`rules`, `started`, `ended`, `set`, `already`, `failed`, `would`, `test`), `value`, `note` |
+| `POST /rules?serial=&sig=` | body = hex of 16 random bytes + AES-128-CTR(rules text), those bytes the first counter |
+| `POST /rules/test?rule=&part=then\|after&serial=&sig=` | does one part of a rule now |
+
+- Sign key = hex text of HMAC-SHA256(approval key, `sensorfw-rules-mac`);
+  crypt key = first 16 bytes of HMAC-SHA256(approval key,
+  `sensorfw-rules-enc`). `sig` = HMAC-SHA256(sign key,
+  `"rules\n<room>\n<serial>\n" + body`), for a test
+  `"test\n<room>\n<serial>\n" + "<rule>\n<part>"`.
+- Refusals: no key on the board 403, wrong signature 403, malformed 400, too
+  long 413, serial not above the stored one 409 (a test: not above the last
+  test's), text not understood 422 (`line N: why`), flash 500.
+- `/info` has `rules`, `rules_active`, `clock` on a firmware with rules; the
+  app takes the missing `rules` as "this firmware cannot run rules".
+- To test without a Tuya device: a pretend plug in Python (frames as above,
+  AES from `pycryptodome`) and a sender script that reads `secrets.ini`,
+  both in the scratchpad. The Windows firewall blocks incoming connections
+  to `C:\Python314\python.exe` on the private network; PlatformIO's Python
+  is allowed, so run a small TCP relay with it on the PC's LAN address and
+  the pretend plug behind it on 127.0.0.1.
+
 ### MQTT
 
 Plain numbers, retained, QoS 0:
@@ -375,6 +465,42 @@ outside its folder except the ShareOS SDK (`/_shareos/app.js`, `theme.css`).
   real approval key: keep them in a store with a test key. To approve the
   real file in a test without typing the key, sign it in a helper script that
   reads `secrets.ini`.
+
+## SensorBoard Logic (ShareOS app)
+
+Source: `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard-logic` (same
+repository and branch as the Firmware Store; local commits only). Files:
+`app.json` (permissions `files`, `sensors`, `tuya`, `status`),
+`files/index.html`, `style.css`, `app.js` (all logic), `sha256.js` (copy of
+the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
+`icon.svg`. `PROPOSAL.md` and `SHAREOS-REQUEST.md` are the design papers.
+
+- It is only the config page: the rules run on the boards. The browser sends
+  them to `http://<board>/rules`, so the same `http://`-at-home limit as the
+  Firmware Store.
+- Files in the personal folder: `smarthome/sensorboard-logic.json` (rules per
+  room, board addresses, devices added by hand, `sent` = serial and digest of
+  what a board got), `smarthome/sensorboard-logic-log.json` (events collected
+  from the boards). It reads TuyaPulse's `smarthome/tuya_devices.json`
+  (`name`, `room`, `ip`, `devId`, `key`, `proto`, `dp`) and, for board
+  addresses, `firmwarestore/store.json`; it writes neither.
+- One device per rule in the editor (the firmware allows two per part).
+- "On the board" means: the digest of the rules text (without the serial)
+  equals the one stored at the last send, and the board reports that serial.
+- The approval password is asked once per page visit, checked against the
+  key id in `/info`, and kept in a variable only.
+- Time zone: `ZONES` maps the browser's zone name to the POSIX form; an
+  unknown zone is sent as a fixed offset without daylight saving (settings
+  has a field to set it by hand).
+- A board serves one caller at a time and a browser sometimes holds a spare
+  connection open, so an answer can take seconds: `poll()` asks twice and
+  keeps a board that answered in the last 90 s. The Firmware Store still has
+  one try of 4 s; that may be why `ray-office` was missing there once.
+- Checks and stand-in: as for the Firmware Store. The stand-in also answers
+  `POST /_shareos/cgi/tuya` (`status`) and holds a `tuya_devices.json`. To
+  send to a real board from the test page without the approval password
+  passing through a tool call, let the stand-in serve it once on 127.0.0.1
+  and assign it to `pass` in the page.
 
 ## Tools (`tools/`)
 
@@ -516,12 +642,25 @@ uncommitted changes. Consequences:
 
 ## Not yet verified on hardware
 
+- Rules: seen working on `ray-office` (2027-01-01) against a pretend plug on
+  the PC, protocol 3.3 and 3.4: start, end by value, end by hours, retry
+  after "not reachable", try from the app, pause sent from the app (the
+  `would` event of a paused or dry rule was not seen),
+  refusal of a wrong signature and of an old serial, an active rule over a
+  restart, ending a deleted or switched-off rule. The app did all of it from
+  the Browser pane against that board. **The pretend plug was written from
+  the same reading of the protocol as the client, so a real Tuya device may
+  still behave differently**; none has been switched. Not run: rules on the
+  C3 and the 38-pin ESP32 (compile only), daylight-saving change, a rule
+  waiting for the clock, two devices in one rule, the app on the real NAS
+  (TuyaPulse's real file, `ShareOS.tuya.status`).
 - Firmware Store, seen working (2027-01-01): `ray-office` found by the app's
   search, took a signed type build through the app and came back; refused a
   wrong signature, a wrong key, a damaged file, another chip and another
   sensor without `force`. Not tried: `force=1` (a real sensor change), a type
   build on a board without identity, the ESP8266 code path (EEPROM, BearSSL;
-  it compiles), and the app on the real NAS (only against a stand-in).
+  it compiles). On the real NAS the user has uploaded and approved files;
+  an update sent to a board from there has not been reported yet.
 - The wiring pictures: the S3 pin rows match the user's boards; the rows of
   the C3 SuperMini, the 38-pin ESP32 and the NodeMCU are drawn from their
   usual layout and the app says so.

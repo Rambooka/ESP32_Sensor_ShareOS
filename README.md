@@ -289,9 +289,40 @@ What each board answers on port 80:
 | `GET /info` | room, firmware type, version, chip, sensor, address, WiFi signal, running time |
 | `POST /identify` | blinks the status LED for 10 seconds, to find the board |
 | `POST /update?type=&version=&sha256=&sig=` | takes the firmware file if the signature and the SHA-256 are right, then restarts |
+| `GET /rules`, `GET /rules/log` | the board's rules and how each stands; what the rules did since the board started |
+| `POST /rules?serial=&sig=`, `POST /rules/test?...` | new rules, or a try of one rule; both only with a signature made with the approval password |
 
 Updates from the PC (`tools/ota.py`, the dashboard) keep working as before and
 need no approval: they are protected by the room's MQTT password.
+
+## Rules: a board switches a Tuya device
+
+A board with an ESP32 can switch Tuya devices (SmartLife plugs, fans, lights)
+from its own values: *when the temperature goes above 26 °C, switch the fan
+on; when it is back below 20 °C, switch it off; only between 17:00 and 05:00.*
+The rules run on the board, which talks to the device over the home network,
+so they go on working while the NAS and the PC are off.
+
+The rules are set up in the ShareOS app **SensorBoard Logic** (source in the
+ShareOS apps repository under `apps/sensorboard-logic`): it takes the devices
+from the TuyaPulse app, has an editor for the rules, sends them to the board
+and shows how each rule stands and what it did.
+
+- A board checks its rules every 30 seconds against the mean of its last 30
+  seconds of readings.
+- A rule starts when the value is past its limit inside its hours, and ends
+  when the value is back past a second value **or its hours are over**. At
+  the start and at the end the board sets the device; in between it leaves
+  it alone. A device that does not answer is tried again at every check.
+- Rules with hours need the time: the board takes it from the internet (NTP).
+- What it needs: firmware v1.5.0 or newer on an ESP32 board (not the
+  ESP8266), the approval password on the board (`[store] key`, as for the
+  Firmware Store), and Tuya devices with the local protocol 3.3 or 3.4 and a
+  fixed address.
+- A board holds 8 rules for 8 devices. The rules, with the local keys of
+  their devices, are kept in the board's flash and survive an update.
+- Rules travel encrypted and signed with keys made from the approval
+  password; the board gives no local key back.
 
 ## Tools
 
@@ -633,6 +664,7 @@ Settings at the top of `src/main.cpp`:
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `scripts/room_config.py` | Passes the chosen room's settings into the build, so a board only carries its own password |
 | `src/main.cpp` | The firmware |
+| `src/rules.h` | The rules and the Tuya client, part of the firmware on ESP32 boards |
 | `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
 | `tools/release.py` | Builds the firmware files for the Firmware Store, one per type |
