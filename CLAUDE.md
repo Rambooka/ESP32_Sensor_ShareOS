@@ -11,17 +11,22 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 
 ## Where things stand (2027-01-01)
 
-- Released firmware: **v1.5.0** (tags `v1.0.0` to `v1.5.0`). v1.4.0 was the
+- Released firmware: **v1.5.1** (tags `v1.0.0` to `v1.5.1`). v1.4.0 was the
   Firmware Store release (identity in flash, type builds, the board's web
-  server, `tools/release.py`); v1.5.0 adds the rules that switch Tuya
-  devices (`src/rules.h`).
-- All three boards run v1.5.0 as **room builds**, sent from the PC on
-  2027-01-01. Each answers `GET /info` and holds the approval key, so the
-  apps can see them.
+  server, `tools/release.py`); v1.5.0 added the rules that switch Tuya
+  devices (`src/rules.h`); v1.5.1 adds the status page on the board
+  (`src/page.h`, `GET /`), the current values in `/info` and three small
+  fixes in `rules.h` (a new set is written to flash before it is used; a
+  switched-off rule and a rule still active after a restart report the
+  right state at once).
+- All three boards run v1.5.1 as **room builds**, sent from the PC on
+  2027-01-01 (20:40). Each answers `GET /info` and holds the approval key,
+  so the apps can see them. The page was opened on all three in the Browser
+  pane: `http://192.168.1.195/`, `.95/`, `.77/`.
 - Store files for the two types in use are in `dist/firmware/` (not in git),
-  v1.4.0 and v1.5.0: `sensorfw-esp32s3-am2302-<v>.bin` and
+  v1.4.0, v1.5.0 and v1.5.1: `sensorfw-esp32s3-am2302-<v>.bin` and
   `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
-  v1.4.0 pair on the NAS; the v1.5.0 pair is not uploaded.
+  v1.4.0 pair on the NAS; the v1.5.0 and v1.5.1 pairs are not uploaded.
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
@@ -36,16 +41,23 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   repository (locally, not pushed, like the Firmware Store) and built as
   `dist/sensorboard-logic-1.0.0.sapp`. See "Rules that switch Tuya devices"
   and "SensorBoard Logic".
-- The user's test rule, to be made by them in the app on the real NAS:
-  `hannah-bedroom` → Tuya plug "Hannah Heater" (a fan is plugged into it),
-  on above 26 °C, off below 20 °C, only 17:00 to 05:00. The plug's address,
-  id and local key are in TuyaPulse's file in the admin's folder on the NAS,
-  which this PC cannot read. The user answered "Fan switched on" and asked
-  for the release, but right after it (2027-01-01, 20:10) `GET /rules` on
-  `hannah-bedroom` reported serial 0: **no rule set had ever been stored on
-  that board.** So whether a board has switched the real plug is open; ask
-  before relying on it. A board that got rules keeps a serial above 0 over
-  updates (`ray-office` did).
+- The user's rule runs on `hannah-bedroom` since 2027-01-01 20:23 (made in
+  the app on the real NAS, which shows "on the board"): "Tun on FAN when it
+  is warm", temperature above 26 °C for 5 min → Tuya plug "Hannah Heater"
+  (192.168.1.129, protocol 3.3; a fan is plugged into it) on, off below
+  22 °C, 17:00 to 05:00, at least 5 min on and off. It started at 20:28:30
+  and the board **queried the real plug** ("was already on"). So connecting,
+  the local key and the query work against a real 3.3 device; **a set
+  command to a real device has not been seen yet** (the plug was on
+  already). An earlier "the fan switched on" from the user was before any
+  rule set was stored on that board (its serial was 0 then); the flash was
+  tested and is fine. The rule stayed active over the v1.5.1 update without
+  another event.
+- Asked by the user, answered, not built: `tools/release.py` could also put
+  the files into the store folder on the NAS and approve them (needs the
+  store in a folder the `sensors` account reaches and the app released to
+  it). The NAS cannot update boards by itself: a browser or the PC sends
+  the file.
 - Three boards are live, all S3, updated over WiFi:
 
   | Room | Sensor | IP | COM port when on USB |
@@ -83,6 +95,7 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | `scripts/room_config.py` | Pre-build script: turns the room, sensor type and `secrets.ini` into `-D` defines |
 | `src/main.cpp` | The firmware |
 | `src/rules.h` | Rules and Tuya client; included once by `main.cpp` on ESP32 builds (`HAVE_RULES`) |
+| `src/page.h` | `PAGE_HTML`: the page of `GET /`, one self-contained HTML text in flash |
 | `secrets.ini` | WiFi, broker address, one MQTT password per room. **Not in git** |
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
@@ -280,7 +293,8 @@ on another origin); `OPTIONS` answers the preflight.
 
 | Request | What it does |
 | --- | --- |
-| `GET /info` | `app: "sensorfw"`, room, type, version, build (`room`/`type`), chip, sensor, ip, mac, rssi, uptime, heap, mqtt, `key` |
+| `GET /` | the status page (`page.h`): it fetches `/info`, `/rules`, `/rules/log` from the board one after the other every 15 s and only shows them. On every board type; without rules (ESP8266) it shows values and board only |
+| `GET /info` | `app: "sensorfw"`, room, type, version, build (`room`/`type`), chip, sensor, ip, mac, rssi, uptime, heap, mqtt, `key`, and the 30 s means `temperature`, `humidity`, `dewpoint`, `pressure` (`null` without a value) |
 | `POST /identify` | LED blinks white quickly for 10 s (`IDENTIFY_MS`) |
 | `POST /update?type=&version=&sha256=&sig=[&force=1]` | multipart firmware upload; restarts 1.5 s after a good one |
 
@@ -289,6 +303,10 @@ on another origin); `OPTIONS` answers the preflight.
   arrives. Refusals: missing values 400, no key on the board 403, wrong
   signature 403, another chip 409, another sensor without `force=1` 409,
   SHA-256 differs 400, flash errors 500.
+- The page must stay read-only and load nothing from outside the board (the
+  boards may have no internet, and it has no sign-in). After a change to
+  `page.h`: `node --check` its script and open it on a board in the Browser
+  pane, also at phone width.
 - `key` in `/info` is the first 8 hex digits of HMAC-SHA256(key,
   `"sensorfw-key-id"`): enough for the app to tell "same password", useless
   for signing. Never add the key itself, or any password, to `/info`.
@@ -648,17 +666,18 @@ uncommitted changes. Consequences:
 
 - Rules: seen working on `ray-office` (2027-01-01) against a pretend plug on
   the PC, protocol 3.3 and 3.4: start, end by value, end by hours, retry
-  after "not reachable", try from the app, pause sent from the app (the
-  `would` event of a paused or dry rule was not seen),
+  after "not reachable", try from the app, pause sent from the app,
   refusal of a wrong signature and of an old serial, an active rule over a
   restart, ending a deleted or switched-off rule. The app did all of it from
   the Browser pane against that board. **The pretend plug was written from
   the same reading of the protocol as the client, so a real Tuya device may
-  still behave differently**; a board switching a real one is not confirmed
-  (see "Where things stand"). Not run: rules on the
+  still behave differently**: against the real plug only the query has been
+  seen (see "Where things stand"). The `would` event of a dry rule was seen
+  later the same day. Not run: rules on the
   C3 and the 38-pin ESP32 (compile only), daylight-saving change, a rule
-  waiting for the clock, two devices in one rule, the app on the real NAS
-  (TuyaPulse's real file, `ShareOS.tuya.status`).
+  waiting for the clock, two devices in one rule. The app on the real NAS
+  read TuyaPulse's real file and sent a rule (the user's screenshot);
+  `ShareOS.tuya.status` ("Read state") there has not been reported.
 - Firmware Store, seen working (2027-01-01): `ray-office` found by the app's
   search, took a signed type build through the app and came back; refused a
   wrong signature, a wrong key, a damaged file, another chip and another
