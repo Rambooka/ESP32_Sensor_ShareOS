@@ -34,8 +34,8 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   v1.4.0 to v1.5.2: `sensorfw-esp32s3-am2302-<v>.bin` and
   `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
   v1.4.0 pair on the NAS, and v1.5.1 as well (their report, 2027-01-01
-  evening); whether the v1.5.0 pair was uploaded is not known, and the
-  v1.5.2 pair is not uploaded. v1.5.1 and v1.5.2
+  evening) and the v1.5.0 pair (the store's History in their screenshot);
+  the v1.5.2 pair is not uploaded. v1.5.1 and v1.5.2
   each have a GitHub Release with the two files attached (made on the
   user's request each time; `gh` is not installed, it went through the
   GitHub API with git's stored sign-in). The other tags have no Release
@@ -43,23 +43,47 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 - The Firmware Store showed the user "The Firmware Store is opened from
   ShareOS: it keeps its files in a folder of the box." with 0 sensors
   (2027-01-01, about 22:55): the page had no grant for the folders (`FS`
-  was null). Opening it again from the ShareOS desktop is the way out. It
-  happened while day questions the NAS could not answer were running;
-  whether that is why ShareOS gave no grant is a guess.
+  was null). The cause was the user's ShareOS session: it had run out, so
+  `shareos.files app_grant` failed and ShareOS opened the app without `fs`
+  (`appGrant()` in `parts/web/apps.js`). Signing in again fixed it. A web
+  session lasts 1 hour without use, or 7 days with "Stay logged in (7
+  days)" ticked at sign-in (`parts/web/session.js`); the open ShareOS page
+  keeps it alive, an app's window does not. Both our apps showed that same
+  line then; from Firmware Store 1.0.2 and SensorBoard Logic 1.0.1 they say
+  to sign in to ShareOS again and open the app from there.
+- **Sign-ins to ShareOS were lost every few minutes** (the user, 2027-01-01
+  about 23:10). A `data` question the NAS cannot answer (see "The NAS
+  side") also ends every sign-in of its web interface: in a test a
+  one-hour session was valid before a day of 12 series was asked and
+  refused (`-32002`) during and after it. The sign-ins live in `rpcd`,
+  which `shareos-supervise` starts again when it exits
+  (`usr/sbin/shareos-supervise` says so); that rpcd exits was not seen on
+  the box (its log would show `rpcd exited with status`). Our own dashboard
+  asked exactly that question: the mould check every 5 minutes, the open
+  page every minute. `tools/nas.py` now asks spans up to 2 days 4 series
+  at a time (a day of 12 series: 3 calls, 33,000 points, about 40 s while
+  the dense points are there; a session stayed valid through it). A
+  dashboard that was started before that change has the old code until it
+  is started again. SensorBoard on the NAS still
+  asks all series at once on Day. Added to the GitHub issue as a comment
+  (2027-01-01, on the user's request; issue 374, comment 8278864903).
 - The Firmware Store app is committed in the apps repository on the local
   branch `Add_Sonsorboard_SensorFirmware` and **not pushed**: the user has
   no write access to that GitHub repository (`UniqueDroid/ShareOS-Apps`).
   Do not push there. The user installed 1.0.0 on the real NAS on 2027-01-01
   (their screenshot: it found `hannah-bedroom` and `lounge-room`) and
   approved the two v1.4.0 files there with the approval password (their
-  report, same day). 1.0.1 (wider Versions
-  window) is built as `dist/sensorboard-firmwarestore-1.0.1.sapp` and
-  committed there, also only locally.
+  report, same day). 1.0.1 (wider Versions window) and 1.0.2 (clearer
+  message without folder access) are built as
+  `dist/sensorboard-firmwarestore-<v>.sapp` and committed there, also only
+  locally. 1.0.2 is installed on the NAS (the user's screenshot of the
+  installed apps, 2027-01-01 late evening).
 - **Rules that switch Tuya devices ("SensorBoard Logic")** are released with
-  v1.5.0. The app `sensorboard-logic` 1.0.0 is committed in the apps
+  v1.5.0. The app `sensorboard-logic` is committed in the apps
   repository (locally, not pushed, like the Firmware Store) and built as
-  `dist/sensorboard-logic-1.0.0.sapp`. See "Rules that switch Tuya devices"
-  and "SensorBoard Logic".
+  `dist/sensorboard-logic-<v>.sapp`: 1.0.1 (clearer message without folder
+  access) is installed on the NAS (same screenshot). See "Rules that
+  switch Tuya devices" and "SensorBoard Logic".
 - The user's rule runs on `hannah-bedroom` since 2027-01-01 20:23 (made in
   the app on the real NAS, which shows "on the board"): "Tun on FAN when it
   is warm", temperature above 26 °C for 5 min → Tuya plug "Hannah Heater"
@@ -467,6 +491,9 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   26-hour file first (about 6 s even for 10 minutes of one series),
   `list`/`data` take an exclusive lock, a question the CGI gave up on still
   runs to its end, and SensorBoard asks the whole day again every minute.
+  A question without an answer also ends every sign-in of the web interface
+  (see "Where things stand"). Never ask for more than about 25,000 points
+  in one `data` call.
   Reported as https://github.com/UniqueDroid/ShareOS/issues/374; the text
   is `docs/shareos-sensors-history-report.md`. This is why the boards
   publish every 2.5 minutes from v1.5.2 on: a day of 12 series is then about
@@ -578,7 +605,8 @@ the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
   `session login` + `shareos.me bind`, then `shareos.files app_grant
   {app: "sensorboard"}` gives a grant (8 h); with it
   `POST http://<nas>:8081/_shareos/cgi/sensors?g=<grant>` with `{"op": "list"}`
-  or `{"op": "data", "ids", "from", "to"}` (at most 16 ids per call). Answers:
+  or `{"op": "data", "ids", "from", "to"}` (at most 16 ids per call; `read()` takes 4 per call for spans up to
+  2 days, see "The NAS side"). Answers:
   up to 2 days every point `[t, value]` (`step` 0), up to 100 days hourly, else
   daily `[t, mean, min, max]`. Needs the SensorBoard app installed on the NAS
   and released to the account. The grant also opens that account's folders:
@@ -675,6 +703,14 @@ uncommitted changes. Consequences:
   push hangs, it is waiting on a GitHub sign-in window; stop it and ask the user
   to push. A push that ends with "Empty reply from server" is a passing
   network fault: try again after a few seconds.
+- **ShareOS apps (`D:\Projects\NAS\ShareOS-Apps`): commit locally only.**
+  A finished change to our apps there (`sensorboard-firmwarestore`,
+  `sensorboard-logic`) is committed on the local branch
+  `Add_Sonsorboard_SensorFirmware` without asking again (the user's
+  standing instruction, repeated 2027-01-01). Never push that repository,
+  never open a pull request for it and never push a tag: it belongs to
+  `UniqueDroid/ShareOS-Apps` and the user has no write access. The built
+  `dist/*.sapp` is what the user installs on the NAS by hand.
 - **Passwords the user types in chat** (it happened with the NAS account): put
   them into `secrets.ini` and nowhere else, and do not repeat them.
 - **C++ brace style:** opening brace of a *function* on its own line; braces of
