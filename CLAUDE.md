@@ -35,10 +35,11 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
   v1.4.0 pair on the NAS, and v1.5.1 as well (their report, 2027-01-01
   evening); whether the v1.5.0 pair was uploaded is not known, and the
-  v1.5.2 pair is not uploaded. v1.5.1 also
-  has a GitHub Release with the two files attached (made on the user's
-  request; `gh` is not installed, it went through the GitHub API with
-  git's stored sign-in). The other tags have no Release entry.
+  v1.5.2 pair is not uploaded. v1.5.1 and v1.5.2
+  each have a GitHub Release with the two files attached (made on the
+  user's request each time; `gh` is not installed, it went through the
+  GitHub API with git's stored sign-in). The other tags have no Release
+  entry.
 - The Firmware Store showed the user "The Firmware Store is opened from
   ShareOS: it keeps its files in a folder of the box." with 0 sensors
   (2027-01-01, about 22:55): the page had no grant for the folders (`FS`
