@@ -55,6 +55,9 @@
 //
 // Rules (ESP32 boards): the board's own values switch Tuya devices in the home
 // network, see rules.h.
+//
+// http://<board>/ in a browser shows the values, the board and the rules
+// (page.h).
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -589,9 +592,28 @@ static void webAllow()
   web.sendHeader("Access-Control-Allow-Private-Network", "true");
 }
 
+#include "page.h"
+
+// The page for a person: values, board, rules. It asks for the rest itself.
+static void webPage()
+{
+  web.sendHeader("Cache-Control", "no-cache");
+  web.send_P(200, PSTR("text/html; charset=utf-8"), PAGE_HTML);
+}
+
+// Adds ,"name":12.34 to a JSON text being built, or null when there is no value
+static int jsonValue(char *to, int size, const char *name, float value)
+{
+  if (size <= 0) return 0;
+  int n = isnan(value) ? snprintf(to, size, ",\"%s\":null", name) : snprintf(to, size, ",\"%s\":%.2f", name, value);
+  return n < size ? n : size - 1;
+}
+
+static float dewPoint(float degC, float rh);
+
 static void webInfo()
 {
-  char body[640];
+  char body[800];
   int len = snprintf(body, sizeof(body),
            "{\"app\":\"sensorfw\",\"room\":\"%s\",\"type\":\"%s\",\"version\":\"%s\",\"build\":\"" FW_BUILD "\",\"chip\":\"%s\","
            "\"sensor\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptime\":%lu,\"heap\":%lu,"
@@ -604,6 +626,12 @@ static void webInfo()
   len += snprintf(body + len, sizeof(body) - len, ",\"rules\":%d,\"rules_active\":%d,\"clock\":%s", rulesCount(),
                   rulesActive(), clockSet() ? "true" : "false");
 #endif
+  // the means of the last 30 s, as they are published
+  float degC = meanOf(meanDegC), rh = meanOf(meanRh);
+  len += jsonValue(body + len, sizeof(body) - len, "temperature", degC);
+  len += jsonValue(body + len, sizeof(body) - len, "humidity", rh);
+  len += jsonValue(body + len, sizeof(body) - len, "dewpoint", dewPoint(degC, rh));
+  len += jsonValue(body + len, sizeof(body) - len, "pressure", meanOf(meanHpa));
   snprintf(body + len, sizeof(body) - len, "}");
   webAllow();
   web.sendHeader("Cache-Control", "no-store");
@@ -771,6 +799,7 @@ static void startWeb()
     toHex(mac, sizeof(mac), hex);
     strlcpy(keyId, hex, sizeof(keyId));
   }
+  web.on("/", HTTP_GET, webPage);
   web.on("/info", HTTP_GET, webInfo);
   web.on("/identify", HTTP_POST, webIdentify);
   web.on("/update", HTTP_POST, webUpdateDone, webUpdatePart);

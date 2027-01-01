@@ -719,6 +719,7 @@ static bool rulesParse(char *text, RuleSet &set)
           strlcpy(rule.id, id, sizeof(rule.id));
           ruleName(name, rule.name, sizeof(rule.name));
           rule.enabled = onN == 1;
+          rule.state = rule.enabled ? RULE_WAITING : RULE_OFF;
           rule.dry = dryN == 1;
           rule.value = valueN;
           rule.forS = forN;
@@ -813,7 +814,9 @@ static void rulesBegin()
   }
   ruleSet = ruleSetNew;
   for (int i = 0; i < ruleSet.ruleCount; i++) {
-    ruleSet.rules[i].active = kept.serial == ruleSet.serial && (kept.mask & (1 << i)) != 0;
+    Rule &rule = ruleSet.rules[i];
+    rule.active = rule.enabled && kept.serial == ruleSet.serial && (kept.mask & (1 << i)) != 0;
+    if (rule.active) rule.state = RULE_ACTIVE;   // until the first check says more
   }
   rulesUseZone();
   outf("%d rule(s) for %d device(s) from the flash", ruleSet.ruleCount, ruleSet.deviceCount);
@@ -1234,6 +1237,16 @@ static void webRulesSet()
     rulesFail(400, "the serial in the rules is another one");
     return;
   }
+  // Into the flash first: rules that would be gone after the next restart
+  // must not start switching things.
+  Preferences prefs;
+  prefs.begin("sensor", false);
+  size_t put = prefs.putBytes("rules", kept, textLen);
+  prefs.end();
+  if (put != textLen) {
+    rulesFail(500, "the flash did not take the rules");
+    return;
+  }
   // A rule that is active and is deleted or switched off by the new set is
   // ended first, so that what it switched on does not stay on for good.
   for (int i = 0; i < ruleSet.ruleCount; i++) {
@@ -1257,14 +1270,6 @@ static void webRulesSet()
   }
   ruleSet = ruleSetNew;
   memcpy(rulesDoc, kept, textLen + 1);
-  Preferences prefs;
-  prefs.begin("sensor", false);
-  size_t put = prefs.putBytes("rules", rulesDoc, textLen);
-  prefs.end();
-  if (put != textLen) {
-    rulesFail(500, "the flash did not take the rules");
-    return;
-  }
   rulesKeepActive();
   rulesUseZone();
   lastRuleRun = millis() - RULE_INTERVAL_MS;   // check them at once

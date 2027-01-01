@@ -286,7 +286,8 @@ What each board answers on port 80:
 
 | Request | Answer |
 | --- | --- |
-| `GET /info` | room, firmware type, version, chip, sensor, address, WiFi signal, running time |
+| `GET /` | a page for a browser: the values, the board, and the rules with what they did (from v1.5.1) |
+| `GET /info` | room, firmware type, version, chip, sensor, address, WiFi signal, running time, the current values |
 | `POST /identify` | blinks the status LED for 10 seconds, to find the board |
 | `POST /update?type=&version=&sha256=&sig=` | takes the firmware file if the signature and the SHA-256 are right, then restarts |
 | `GET /rules`, `GET /rules/log` | the board's rules and how each stands; what the rules did since the board started |
@@ -308,6 +309,10 @@ ShareOS apps repository under `apps/sensorboard-logic`): it takes the devices
 from the TuyaPulse app, has an editor for the rules, sends them to the board
 and shows how each rule stands and what it did.
 
+- To see what a board is doing without the NAS, open `http://<its address>/`
+  in a browser at home (for example `http://192.168.1.95/`): the page shows
+  the values, every rule with its state, and what the rules did since the
+  board started. It only shows things; rules are changed in the app.
 - A board checks its rules every 30 seconds against the mean of its last 30
   seconds of readings.
 - A rule starts when the value is past its limit inside its hours, and ends
@@ -665,6 +670,7 @@ Settings at the top of `src/main.cpp`:
 | `scripts/room_config.py` | Passes the chosen room's settings into the build, so a board only carries its own password |
 | `src/main.cpp` | The firmware |
 | `src/rules.h` | The rules and the Tuya client, part of the firmware on ESP32 boards |
+| `src/page.h` | The page a board shows at `http://<its address>/` |
 | `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
 | `tools/release.py` | Builds the firmware files for the Firmware Store, one per type |
