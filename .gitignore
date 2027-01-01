@@ -77,3 +77,6 @@ secrets.ini
 # Tools: recorded sensor values, Python cache
 tools/data/
 __pycache__/
+
+# Firmware files built for the Firmware Store app (tools/release.py)
+dist/

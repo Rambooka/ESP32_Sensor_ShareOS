@@ -19,10 +19,25 @@ class SettingsError(Exception):
     pass
 
 
-def room_order():
-    """The rooms in the order of platformio.ini ([env:<room>] lines)."""
+# [env:type-<type>] in platformio.ini: a firmware for the Firmware Store, with
+# no room inside. Every other [env:<name>] is a room.
+TYPE_PREFIX = "type-"
+
+
+def env_names():
+    """Every [env:<name>] of platformio.ini, in its order."""
     text = (ROOT / "platformio.ini").read_text(encoding="utf-8")
     return re.findall(r"^\[env:([a-z][a-z0-9_-]*)\]", text, re.M)
+
+
+def room_order():
+    """The rooms in the order of platformio.ini ([env:<room>] lines)."""
+    return [n for n in env_names() if not n.startswith(TYPE_PREFIX)]
+
+
+def type_order():
+    """The firmware types platformio.ini can build for the store, e.g. "esp32s3-dht11"."""
+    return [n[len(TYPE_PREFIX):] for n in env_names() if n.startswith(TYPE_PREFIX)]
 
 
 def load_settings():
@@ -77,8 +92,22 @@ CHIP_OF_BOARD = {
 }
 
 
+def type_id(chip, sensor):
+    """The firmware type of a chip name and a custom_sensor value: "esp32s3-dht11".
+
+    A type is what one firmware file fits: the chip and the sensor. dht22 and
+    am2302 are the same sensor and share a type. None when either is unknown.
+    """
+    sensor = (sensor or "").lower()
+    if not chip or sensor not in SENSOR_NAMES:
+        return None
+    sensor = "am2302" if sensor == "dht22" else sensor
+    return chip.lower().replace("-", "") + "-" + sensor.replace("_", "-")
+
+
 def room_build(room):
-    """What platformio.ini builds for a room: {"board": chip name, "sensor_type": sensor name}.
+    """What platformio.ini builds for a room (or another [env:<name>]):
+    {"board": chip name, "sensor_type": sensor name, "type": firmware type}.
 
     A value is None when platformio.ini names something this table does not know.
     """
@@ -94,10 +123,9 @@ def room_build(room):
             section = cfg.get(section, "extends", fallback="").split(";")[0].strip()
         return cfg.get("env", name, fallback="").split(";")[0].strip()
 
-    return {
-        "board": CHIP_OF_BOARD.get(option("board")),
-        "sensor_type": SENSOR_NAMES.get((option("custom_sensor") or "am2302").lower()),
-    }
+    sensor = (option("custom_sensor") or "am2302").lower()
+    chip = CHIP_OF_BOARD.get(option("board"))
+    return {"board": chip, "sensor_type": SENSOR_NAMES.get(sensor), "type": type_id(chip, sensor)}
 
 
 def build_mismatch(reported, room):

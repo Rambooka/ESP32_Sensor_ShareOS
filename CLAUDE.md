@@ -9,10 +9,19 @@ GitHub: https://github.com/Rambooka/ESP32_Sensor_ShareOS (branch `main`).
 User-facing instructions live in `README.md`; keep it in step with any change
 to wiring, settings, LED behaviour, the tools or the per-board steps.
 
-## Where things stand (2026-12-31)
+## Where things stand (2027-01-01)
 
 - Released firmware: **v1.3.1** (tags `v1.0.0` to `v1.3.1`).
-- Three boards are live, all S3, all on v1.3.1 and updated over WiFi:
+- **Not released yet:** the Firmware Store work (identity in flash, type
+  builds, the board's web server, `tools/release.py`; see "Firmware Store").
+  It is meant to become v1.4.0; the app's texts and the README already say
+  "v1.4.0 or newer". Until it is tagged, `firmware_version()` gives a `+` or
+  `-N-g...` version.
+- `ray-office` runs a trial **type build** of that work (`v1.3.1+`, sent
+  through the app on 2027-01-01). `hannah-bedroom` and `lounge-room` still run
+  v1.3.1: no web server, so the store cannot see them until they get one
+  update from the PC with the new firmware (`python tools/ota.py <room>`).
+- Three boards are live, all S3, updated over WiFi:
 
   | Room | Sensor | IP | COM port when on USB |
   | --- | --- | --- | --- |
@@ -52,6 +61,7 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
 | `secrets.example.ini` | Template for `secrets.ini` |
 | `README.md` | Wiring, setup, steps for each new board, LED codes, troubleshooting |
 | `tools/ota.py` | Command-line firmware update over WiFi; `update_room()` is also used by the dashboard |
+| `tools/release.py` | Builds the `type-*` environments into `dist/firmware/sensorfw-<type>-<version>.bin` for the Firmware Store |
 | `tools/sensorboard.py` + `.html` | Local dashboard (http://localhost:8765): values, graphs, alerts, firmware updates |
 | `tools/common.py` | `load_settings()`, `load_nas()`, `MiniMqtt` (stdlib-only MQTT 3.1.1 subscriber), `read_room()` |
 | `tools/nas.py` | `NasHistory`: reads the NAS's stored history the way its SensorBoard app does |
@@ -115,6 +125,14 @@ match `^[a-z][a-z0-9_-]{0,31}$` (the NAS rule; the build script enforces it).
 | `MQTT_HOST`, `MQTT_PORT` | `secrets.ini` `[mqtt]` |
 | `MQTT_PASSWORD` | `secrets.ini` `[rooms]`, the line for this room only |
 | `FW_VERSION` | `firmware_version()` in `tools/common.py` (git) |
+| `FW_TYPE` | `type_id(chip, sensor)` in `tools/common.py`, e.g. `esp32s3-dht11` |
+| `STORE_KEY` | `secrets.ini` `[store] key` (optional): the approval password of the Firmware Store |
+
+A room build also writes these into the board's flash (see "Identity in
+flash"). Environments named `type-<chip>-<sensor>` are **type builds** for the
+Firmware Store: they get `FW_TYPE` and `FW_VERSION` only, need no
+`secrets.ini`, and must not be sent to a board from the PC (the script refuses
+an upload over WiFi).
 
 The build stops with a clear message if the room has no password, the name is
 invalid or the sensor type is unknown. Each firmware carries only its own MQTT
@@ -209,6 +227,51 @@ the file back and check `git status` shows it unchanged.
   `#ifdef ESP8266` / `#else` (so far only the WiFi header and the LED pin).
   It has 80 KB RAM; keep buffers small.
 
+### Identity in flash
+
+- `struct Identity` (magic `SID1`: room, WiFi, broker, MQTT password, approval
+  key) is kept with `Preferences` (namespace `sensor`, key `identity`) on the
+  ESP32s and in EEPROM on the ESP8266. Topics are built at run time with
+  `topic(name)`; there is no compile-time topic prefix any more.
+- A **room build** carries the values as defines and writes them to flash at
+  start when they differ. A **type build** only reads them; on a board that
+  never had a room build it prints `This board has no room yet...` every 5 s
+  and does nothing else.
+- So: the first flash of a board is always its room build over USB. Changing a
+  room's WiFi, MQTT password or the approval key means a room build again
+  (`tools/ota.py <room>` while the old MQTT password still works, else USB).
+- Every firmware contains the text
+  `SENSORFW{type=...;version=...;chip=...;sensor=...;room=...}` (`FW_MARK`);
+  `room` is empty in a type build. `tools/release.py` and the app read it from
+  the file. Keep its format: files already in a store are recognised by it.
+
+### Web server on the board (port 80)
+
+Started with ArduinoOTA the first time WiFi comes up, served in
+`serviceNetwork()`. Every answer is JSON with `Access-Control-Allow-Origin: *`
+and `Access-Control-Allow-Private-Network: true` (the app runs in a browser
+on another origin); `OPTIONS` answers the preflight.
+
+| Request | What it does |
+| --- | --- |
+| `GET /info` | `app: "sensorfw"`, room, type, version, build (`room`/`type`), chip, sensor, ip, mac, rssi, uptime, heap, mqtt, `key` |
+| `POST /identify` | LED blinks white quickly for 10 s (`IDENTIFY_MS`) |
+| `POST /update?type=&version=&sha256=&sig=[&force=1]` | multipart firmware upload; restarts 1.5 s after a good one |
+
+- `sig` = HMAC-SHA256(approval key, `type + "\n" + version + "\n" + sha256`)
+  in lower-case hex. The board recomputes it and also hashes the file as it
+  arrives. Refusals: missing values 400, no key on the board 403, wrong
+  signature 403, another chip 409, another sensor without `force=1` 409,
+  SHA-256 differs 400, flash errors 500.
+- `key` in `/info` is the first 8 hex digits of HMAC-SHA256(key,
+  `"sensorfw-key-id"`): enough for the app to tell "same password", useless
+  for signing. Never add the key itself, or any password, to `/info`.
+- The approval only says "this exact file was approved once". An older
+  approved file can be sent again by anyone in the home network; that is
+  accepted (home network, no TLS).
+- ArduinoOTA stays, with the room's MQTT password: it is the PC's way in and
+  needs no approval.
+
 ### MQTT
 
 Plain numbers, retained, QoS 0:
@@ -259,6 +322,55 @@ turns the LED off on any board. GPIO 48 is confirmed on the user's S3 boards.
   the end of the series name (`KINDS` in `files/app.js`): `temperature`,
   `humidity`, `pressure`, `rssi`, `dewpoint`, `co2`, `battery`, `voltage` and
   more. Name any new topic to match that list.
+
+## Firmware Store (ShareOS app)
+
+Source: `D:\Projects\NAS\ShareOS-Apps\apps\sensorboard-firmwarestore`
+(another git repository; branch `Add_Sonsorboard_SensorFirmware`). Files:
+`app.json`, `files/index.html`, `style.css`, `app.js` (all logic), `wiring.js`
+(`fwWiring(type)`: the breadboard pictures as SVG), `sha256.js`
+(`fwSha256`, `fwHmacSha256`; plain JS because `crypto.subtle` does not exist
+on the `http://` pages of the NAS), `icon.svg`. English only. No dependency
+outside its folder except the ShareOS SDK (`/_shareos/app.js`, `theme.css`).
+
+- A ShareOS web app has **no program on the NAS**. The browser does the work:
+  the store is a folder on the NAS (`ShareOS.fs`, `<root>/firmwarestore/`
+  with `store.json`, `history.json`, `firmware/*.bin`), and the browser sends
+  a file from there to `http://<board>/update`. So it works only with ShareOS
+  opened over `http://` from a browser in the home network.
+- `ShareOS.sensors.list()` gives numbers only (device, series, value, time).
+  The `ip`, `version`, `board` topics are text and never reach an app. The
+  sensor list is therefore: rooms from that list, and for each room the board
+  found by asking every address of the /24 for `/info` (`scan()`, run by
+  `autoFind()` when a room with a value in the last 10 minutes has no board
+  that answers; at most every 10 minutes for the same rooms). Addresses found
+  are kept in `store.json`.
+- The user asked for the list to fill itself from the NAS's MQTT data; do not
+  bring back a manual step. Publishing the address as a number was considered
+  and dropped: the NAS would store it and SensorBoard would graph it.
+- States of a file: `pending` -> `approved` / `rejected`; `approved` ->
+  `revoked`; an approved file cannot be deleted. Approving asks for the
+  approval password, stores only the signature and the key id (`key_id`).
+  `change()` reads `store.json` again before every write.
+- New board or sensor type: add it to `BOARDS` / `PARTS` in `wiring.js` (pin
+  rows, where 3V3, GND, GPIO 4 and 5 are) and to `CHIPS` / `PARTS` in
+  `app.js`, next to the tables named under "Update safety check".
+- Checks before calling a change done: `node --check` on the three scripts,
+  `python tools/build.py --check` in the apps repository, and the page loaded
+  in the browser with the console read. `python tools/build.py
+  sensorboard-firmwarestore` writes `dist/sensorboard-firmwarestore-<v>.sapp`.
+- To try it without the NAS, write a stand-in server in the scratchpad: it
+  serves the app's `files/` under `/sensorboard-firmwarestore/`, the real
+  `/_shareos/app.js` and `theme.css` from the ShareOS source, and answers
+  `POST /_shareos/cgi/fs` (`roots`, `mkdir`, `open`, `delete`),
+  `GET`/`PUT /_shareos/cgi/file?t=<ticket>`, `POST /_shareos/cgi/sensors`
+  (`list`) and `/_shareos/cgi/status`. Open it with
+  `?fs=<32 hex digits>&user=<name>`. Pretend boards on local ports are added
+  in the app's settings as `127.0.0.1:<port>`.
+- Made-up firmware files for pretend boards must never be approved with the
+  real approval key: keep them in a store with a test key. To approve the
+  real file in a test without typing the key, sign it in a helper script that
+  reads `secrets.ini`.
 
 ## Tools (`tools/`)
 
@@ -364,7 +476,8 @@ uncommitted changes. Consequences:
 
 ## Rules
 
-- **Secrets:** never commit `secrets.ini`, never put WiFi or MQTT passwords in
+- **Secrets:** never commit `secrets.ini`, never put WiFi or MQTT passwords or
+  the approval key (`[store] key`) in
   any tracked file, the README, a commit message or a chat reply. Before a
   commit, check that no password string is staged. The repo is on GitHub.
 - **Git:** commit and push only when asked. Pushes go to `origin main`. If a
@@ -398,6 +511,16 @@ uncommitted changes. Consequences:
   update password is the same one, so the old firmware would refuse it).
 
 ## Not yet verified on hardware
+
+- Firmware Store, seen working (2027-01-01): `ray-office` found by the app's
+  search, took a signed type build through the app and came back; refused a
+  wrong signature, a wrong key, a damaged file, another chip and another
+  sensor without `force`. Not tried: `force=1` (a real sensor change), a type
+  build on a board without identity, the ESP8266 code path (EEPROM, BearSSL;
+  it compiles), and the app on the real NAS (only against a stand-in).
+- The wiring pictures: the S3 pin rows match the user's boards; the rows of
+  the C3 SuperMini, the 38-pin ESP32 and the NodeMCU are drawn from their
+  usual layout and the app says so.
 
 - The C3 SuperMini, 38-pin ESP32 and NodeMCU ESP8266 builds compile but have
   never run on a real board (LED pin and polarity, flashing, WiFi range are assumptions).

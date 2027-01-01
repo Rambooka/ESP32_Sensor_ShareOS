@@ -104,6 +104,10 @@ Everything else is free.
 3. In `secrets.ini`, fill in `[wifi]` with the network name and password. It
    must be a 2.4 GHz network; the ESP32-S3 has no 5 GHz radio.
 4. Check `[mqtt]` has the NAS address and port (1883 by default).
+5. For the [Firmware Store](#firmware-store-on-the-nas): set `[store] key` to
+   a long password of your own. It is the **approval password**: every board
+   gets it with its first flash, and the store asks for it when a firmware is
+   approved. Without it a board takes updates from the PC only.
 
 `secrets.ini` is in `.gitignore`. Never commit it.
 
@@ -229,10 +233,72 @@ Without the tool, PlatformIO does the same when given the board's IP address in
 place of a COM port:
 `pio run -e lounge-room -t upload --upload-port 192.168.1.95`.
 
+## Firmware Store on the NAS
+
+The ShareOS app **SensorBoard Firmware Store** keeps the firmware on the NAS and
+sends it to the boards from the browser: one row per firmware type, approval
+before anything is sent, an Update button per sensor, and a history of every
+step. Its source is in the ShareOS-Apps repository
+(`apps/sensorboard-firmwarestore`); install its `.sapp` under APPS > Store >
+Install package.
+
+How the pieces fit:
+
+- **A board keeps who it is in its own flash**: room name, WiFi, broker and the
+  room's MQTT password, and the approval password. They get there with the
+  first flash of the room over USB (`pio run -e <room> -t upload`) and stay
+  through every later update.
+- **The store's firmware is built per type, not per room.** A type is chip and
+  sensor, for example `esp32s3-dht11`. Such a file holds no room and no
+  password, so one file serves every room of that type and is safe to keep on
+  the NAS.
+- **A board takes a file from the store only if it was approved.** Approving in
+  the app asks for the approval password and signs the file's type, version
+  and SHA-256 with it. The board checks that signature and the SHA-256 of what
+  arrives itself. A file for another chip is refused always, one for another
+  sensor type unless the app sends it as an intended change.
+
+Making the files for the store:
+
+```
+python tools/release.py --list      # the types, and which rooms use them
+python tools/release.py             # build the types the rooms use
+python tools/release.py --all       # every type
+```
+
+The files land in `dist/firmware/sensorfw-<type>-<version>.bin`. The tool
+refuses to build from uncommitted firmware changes (version ending in `+`);
+`--dev` builds such a trial file anyway. Then, in the app: **Upload firmware**,
+choose the files, and approve them under Firmware > Versions.
+
+The sensor list of the app fills itself with every room that sends values to
+the NAS, and the app looks for each room's board in the home network. What the
+app needs for that:
+
+- Boards with firmware **v1.4.0 or newer**. A board with older firmware sends
+  values but does not answer the store: update it from the PC once
+  (`python tools/ota.py <room>`).
+- ShareOS opened with `http://` (not `https://`) in a browser at home: the
+  browser carries the file from the NAS to the board, and the boards only
+  speak plain HTTP.
+
+What each board answers on port 80:
+
+| Request | Answer |
+| --- | --- |
+| `GET /info` | room, firmware type, version, chip, sensor, address, WiFi signal, running time |
+| `POST /identify` | blinks the status LED for 10 seconds, to find the board |
+| `POST /update?type=&version=&sha256=&sig=` | takes the firmware file if the signature and the SHA-256 are right, then restarts |
+
+Updates from the PC (`tools/ota.py`, the dashboard) keep working as before and
+need no approval: they are protected by the room's MQTT password.
+
 ## Tools
 
-Two Python programs in `tools/`. They need Python 3 and nothing else installed.
-Both read `secrets.ini` and sign in to the broker as the rooms themselves.
+Three Python programs in `tools/`. They need Python 3 and nothing else installed.
+The dashboard and the update tool read `secrets.ini` and sign in to the broker
+as the rooms themselves; `release.py` builds the files for the
+[Firmware Store](#firmware-store-on-the-nas).
 
 ### Dashboard
 
@@ -524,6 +590,7 @@ The onboard RGB LED shows what the board is doing:
 | Green, steady and dim | Connected to WiFi and the broker |
 | Blue flash | A reading was just published (every 30 seconds) |
 | Magenta flash | The sensor did not answer |
+| White, blinking quickly for 10 seconds | "Blink its LED" in the Firmware Store, to find the board |
 
 The ESP32-C3 SuperMini, the 38-pin ESP32 and the NodeMCU have one blue LED and
 no colours, so they show the same states as patterns:
@@ -555,6 +622,7 @@ Settings at the top of `src/main.cpp`:
 | `MQTT connect failed (state -2)` | Broker not reachable: check it is switched on and saved on the NAS, and the address in `secrets.ini`. |
 | `MQTT connect failed (state 4)` or `(state 5)` | Wrong password, or the device name on the NAS does not match the build target. |
 | Build stops with `No MQTT password for room ...` | That room has no password in `secrets.ini` yet. |
+| `This board has no room yet. Flash its room once over USB` | The board got a type build before it ever got a room. Flash `pio run -e <room> -t upload` once. |
 
 ## Project layout
 
@@ -567,6 +635,7 @@ Settings at the top of `src/main.cpp`:
 | `src/main.cpp` | The firmware |
 | `tools/sensorboard.py`, `tools/sensorboard.html` | Dashboard on the PC: current values, graphs, firmware updates |
 | `tools/ota.py` | Sends firmware to rooms over WiFi |
+| `tools/release.py` | Builds the firmware files for the Firmware Store, one per type |
 | `tools/nas.py` | Reads the history the NAS keeps, for the dashboard |
 | `tools/alerts.py` | The dashboard's alerts: limits, offline check, Windows notifications |
 | `tools/mould.py` | Mould risk of a room from its last 24 hours of humidity |

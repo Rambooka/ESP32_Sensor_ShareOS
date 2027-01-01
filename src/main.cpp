@@ -14,9 +14,15 @@
 // Wiring (AHT20+BMP280 module, I2C):
 //   VDD -> 3V3,  GND -> GND,  SDA -> GPIO 4,  SCL -> GPIO 5
 //
-// One code base for every room: the room is the PlatformIO environment that is
-// built (pio run -e lounge-room -t upload). scripts/room_config.py turns it and the
-// credentials in secrets.ini into the defines DEVICE_NAME, WIFI_*, MQTT_*.
+// One code base for every room. There are two kinds of build:
+//   room build  (pio run -e lounge-room -t upload): scripts/room_config.py
+//               turns the room and the credentials in secrets.ini into the
+//               defines DEVICE_NAME, WIFI_*, MQTT_*, STORE_KEY. On its first
+//               start the board writes them into its flash.
+//   type build  (pio run -e type-esp32s3-dht11): no room and no passwords
+//               inside. It uses what the board holds in its flash, so one file
+//               serves every board of that type. These are the files of the
+//               Firmware Store app on the NAS.
 //
 // What is published is the mean of the last 30 s of readings, not single
 // readings, so the graphs are smooth.
@@ -31,10 +37,13 @@
 //   sensors/<room>/version       the firmware version, e.g. v1.0.0 (text as well)
 //   sensors/<room>/board         the chip, e.g. ESP32-S3 (text)
 //   sensors/<room>/sensor_type   the sensor, e.g. AM2302 (text)
-//
-// New firmware can be sent over WiFi (pio run -e <room> -t upload --upload-port
-// <IP address>); the password for it is the room's MQTT password.
 //   sensors/<room>/status        online / offline
+//
+// New firmware reaches a board in two ways:
+//   from the PC      pio run -e <room> -t upload --upload-port <IP address>;
+//                    the password for it is the room's MQTT password.
+//   from the store   the Firmware Store app sends an approved type build to
+//                    the board's web server (see "web server" below).
 //
 // Onboard LED, RGB on the S3 dev kit / single blue LED on the other boards:
 //   red, blinking slowly      / slow blink     no WiFi
@@ -42,6 +51,7 @@
 //   green, steady and dim     / dark           connected
 //   blue flash                / short flash    a reading was published
 //   magenta flash             / 1 s flash      the sensor did not answer
+//   white, blinking quickly   / quick blink    "identify" was pressed in the store
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -54,13 +64,17 @@
 #include <DHT.h>
 #endif
 #ifdef ESP8266
+#include <EEPROM.h>
+#include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
+#include <bearssl/bearssl.h>
 #else
+#include <Preferences.h>
+#include <Update.h>
+#include <WebServer.h>
 #include <WiFi.h>
+#include <mbedtls/md.h>
 #endif
-
-// The broker only lets a device publish below sensors/<its name>/
-#define MQTT_TOPIC_PREFIX "sensors/" DEVICE_NAME
 
 #define DHT_PIN 4                 // AM2302 / DHT11 data: GPIO 4 (NodeMCU: pin D2)
 #define I2C_SDA_PIN 4             // AHT20+BMP280 SDA: GPIO 4 (NodeMCU: pin D2)
@@ -96,9 +110,29 @@
 #endif
 #define LED_BRIGHTNESS 16         // 0-255 (RGB LED only); 0 switches the LED off altogether
 #define LED_FLASH_MS 200          // length of the publish / sensor-error flash
+#define IDENTIFY_MS 10000         // how long "identify" blinks the LED
+
+// What this file is, readable inside the firmware file itself: the Firmware
+// Store takes type and version from here, so a file cannot be mislabelled.
+// "room" is empty in a type build; a room build names its room and is refused
+// by the store (it has that room's passwords inside).
+#ifdef DEVICE_NAME
+#define FW_MARK_ROOM DEVICE_NAME
+#define FW_BUILD "room"
+#else
+#define FW_MARK_ROOM ""
+#define FW_BUILD "type"
+#endif
+static const char FW_MARK[] = "SENSORFW{type=" FW_TYPE ";version=" FW_VERSION ";chip=" CHIP_NAME
+                              ";sensor=" SENSOR_NAME ";room=" FW_MARK_ROOM "}";
 
 WiFiClient net;
 PubSubClient mqtt(net);
+#ifdef ESP8266
+static ESP8266WebServer web(80);
+#else
+static WebServer web(80);
+#endif
 
 static uint32_t lastRead = 0;
 static uint32_t lastPublish = 0;
@@ -106,6 +140,8 @@ static uint32_t lastMqttTry = 0;
 static bool wifiWasUp = false;
 static bool otaStarted = false;
 static bool published = false;   // nothing sent yet: send the first values at once
+static uint32_t restartAt = 0;   // set after an update from the store: restart then
+static uint32_t identifyUntil = 0;
 
 // Print a line on serial. Boards with a native USB port (S3, C3) get it there
 // and on the UART pins; the classic ESP32 and the ESP8266 have only the UART.
@@ -125,6 +161,194 @@ static void outf(const char *fmt, ...)
   vsnprintf(line, sizeof(line), fmt, args);
   va_end(args);
   out(line);
+}
+
+// ---- who this board is ----
+//
+// Room, WiFi, broker and passwords live in the board's flash, apart from the
+// firmware, so they stay when another firmware is put on. A room build brings
+// them along and writes them there; a type build only reads them.
+
+#define IDENTITY_MAGIC 0x31444953u   // "SID1"
+
+struct Identity {
+  uint32_t magic;
+  char room[33];            // also the MQTT user and client id
+  char wifiSsid[33];
+  char wifiPass[65];
+  char mqttHost[64];
+  uint16_t mqttPort;
+  char mqttPass[65];        // also the password for updates from the PC
+  char storeKey[65];        // approval password of the Firmware Store; empty: the store cannot update this board
+  char reserved[96];        // for later fields: the size of this must never change
+};
+
+static Identity ident;
+static bool identified = false;   // false: a type build on a board that was never given a room
+static char hostName[48];         // name shown in the router
+
+static bool identityRead(Identity &to)
+{
+#ifdef ESP8266
+  EEPROM.begin(sizeof(Identity));
+  EEPROM.get(0, to);
+#else
+  Preferences prefs;
+  if (!prefs.begin("sensor", true)) return false;
+  size_t got = prefs.getBytes("identity", &to, sizeof(Identity));
+  prefs.end();
+  if (got != sizeof(Identity)) return false;
+#endif
+  return to.magic == IDENTITY_MAGIC;
+}
+
+static void identityWrite(const Identity &from)
+{
+#ifdef ESP8266
+  EEPROM.begin(sizeof(Identity));
+  EEPROM.put(0, from);
+  EEPROM.commit();
+#else
+  Preferences prefs;
+  prefs.begin("sensor", false);
+  prefs.putBytes("identity", &from, sizeof(Identity));
+  prefs.end();
+#endif
+}
+
+static void identityBegin()
+{
+  memset(&ident, 0, sizeof(ident));
+#ifdef DEVICE_NAME
+  // a room build: what it was built with counts, and is kept for later type builds
+  ident.magic = IDENTITY_MAGIC;
+  strlcpy(ident.room, DEVICE_NAME, sizeof(ident.room));
+  strlcpy(ident.wifiSsid, WIFI_SSID, sizeof(ident.wifiSsid));
+  strlcpy(ident.wifiPass, WIFI_PASSWORD, sizeof(ident.wifiPass));
+  strlcpy(ident.mqttHost, MQTT_HOST, sizeof(ident.mqttHost));
+  ident.mqttPort = MQTT_PORT;
+  strlcpy(ident.mqttPass, MQTT_PASSWORD, sizeof(ident.mqttPass));
+  strlcpy(ident.storeKey, STORE_KEY, sizeof(ident.storeKey));
+  static Identity stored;   // static: too big for the stack of the ESP8266
+  memset(&stored, 0, sizeof(stored));
+  if (!identityRead(stored) || memcmp(&stored, &ident, sizeof(ident)) != 0) {
+    identityWrite(ident);
+    out("Room and passwords saved in the board's flash");
+  }
+  identified = true;
+#else
+  identified = identityRead(ident);
+  ident.room[sizeof(ident.room) - 1] = 0;
+  ident.wifiSsid[sizeof(ident.wifiSsid) - 1] = 0;
+  ident.wifiPass[sizeof(ident.wifiPass) - 1] = 0;
+  ident.mqttHost[sizeof(ident.mqttHost) - 1] = 0;
+  ident.mqttPass[sizeof(ident.mqttPass) - 1] = 0;
+  ident.storeKey[sizeof(ident.storeKey) - 1] = 0;
+#endif
+  snprintf(hostName, sizeof(hostName), "sensor-%s", ident.room);
+}
+
+// "sensors/<room>/<name>": the broker only lets a device publish below its own
+// name. The text is only good until the next call.
+static const char *topic(const char *name)
+{
+  static char text[80];
+  snprintf(text, sizeof(text), "sensors/%s/%s", ident.room, name);
+  return text;
+}
+
+// ---- SHA-256 and HMAC-SHA256, to check a firmware that comes from the store ----
+
+#ifdef ESP8266
+
+static br_sha256_context shaCtx;
+
+static void shaBegin()
+{
+  br_sha256_init(&shaCtx);
+}
+
+static void shaAdd(const uint8_t *data, size_t len)
+{
+  br_sha256_update(&shaCtx, data, len);
+}
+
+static void shaEnd(uint8_t *hash)
+{
+  br_sha256_out(&shaCtx, hash);
+}
+
+static void shaDrop()
+{
+}
+
+static void hmacSha256(const char *key, const char *text, uint8_t *mac)
+{
+  br_hmac_key_context keyCtx;
+  br_hmac_context ctx;
+  br_hmac_key_init(&keyCtx, &br_sha256_vtable, key, strlen(key));
+  br_hmac_init(&ctx, &keyCtx, 0);
+  br_hmac_update(&ctx, text, strlen(text));
+  br_hmac_out(&ctx, mac);
+}
+
+#else
+
+static mbedtls_md_context_t shaCtx;
+static bool shaOpen = false;
+
+static void shaDrop()
+{
+  if (shaOpen) mbedtls_md_free(&shaCtx);
+  shaOpen = false;
+}
+
+static void shaBegin()
+{
+  shaDrop();
+  mbedtls_md_init(&shaCtx);
+  mbedtls_md_setup(&shaCtx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 0);
+  mbedtls_md_starts(&shaCtx);
+  shaOpen = true;
+}
+
+static void shaAdd(const uint8_t *data, size_t len)
+{
+  mbedtls_md_update(&shaCtx, data, len);
+}
+
+static void shaEnd(uint8_t *hash)
+{
+  mbedtls_md_finish(&shaCtx, hash);
+  shaDrop();
+}
+
+static void hmacSha256(const char *key, const char *text, uint8_t *mac)
+{
+  mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t *)key, strlen(key),
+                  (const uint8_t *)text, strlen(text), mac);
+}
+
+#endif
+
+static void toHex(const uint8_t *in, size_t count, char *text)
+{
+  static const char digits[] = "0123456789abcdef";
+  for (size_t i = 0; i < count; i++) {
+    text[2 * i] = digits[in[i] >> 4];
+    text[2 * i + 1] = digits[in[i] & 15];
+  }
+  text[2 * count] = 0;
+}
+
+// Compares two texts in the same time wherever they differ, so the time taken
+// does not give away how much of a signature was right.
+static bool sameText(const char *a, const char *b)
+{
+  size_t la = strlen(a), lb = strlen(b);
+  uint8_t diff = la == lb ? 0 : 1;
+  for (size_t i = 0; i < la && i < lb; i++) diff |= (uint8_t)(a[i] ^ b[i]);
+  return diff == 0;
 }
 
 // ---- sensor: custom_sensor in platformio.ini picks one of the two ----
@@ -269,6 +493,15 @@ static void updateLed()
 {
   if (LED_BRIGHTNESS == 0) return;
   uint32_t now = millis();
+  if (identifyUntil != 0) {
+    // "identify" from the store: quick white blinking, over everything else
+    if ((int32_t)(identifyUntil - now) > 0) {
+      uint8_t lit = (now / 150) % 2 == 0 ? 255 : 0;
+      setLed(lit, lit, lit);
+      return;
+    }
+    identifyUntil = 0;
+  }
   if (flashUntil != 0) {
     if ((int32_t)(flashUntil - now) > 0) {
       setLed(flashR, flashG, flashB);
@@ -292,11 +525,11 @@ static void updateLed()
   }
 }
 
-// Firmware updates over WiFi. Started once, when WiFi is up for the first time.
+// Firmware updates from the PC. Started once, when WiFi is up for the first time.
 static void startOta()
 {
-  ArduinoOTA.setHostname("sensor-" DEVICE_NAME);
-  ArduinoOTA.setPassword(MQTT_PASSWORD);
+  ArduinoOTA.setHostname(hostName);
+  ArduinoOTA.setPassword(ident.mqttPass);
   ArduinoOTA.onStart([]() {
     out("Firmware update over WiFi starting");
     setLed(LED_BRIGHTNESS, LED_BRIGHTNESS, LED_BRIGHTNESS);   // white / lit
@@ -308,6 +541,222 @@ static void startOta()
     outf("Firmware update failed (error %d)", (int)error);
   });
   ArduinoOTA.begin();
+}
+
+// ---- web server: what the Firmware Store app on the NAS talks to ----
+//
+//   GET  /info       who this board is and what it runs (JSON)
+//   POST /identify   blink the LED for 10 s, to find the board in the house
+//   POST /update?type=..&version=..&sha256=..&sig=..   a firmware file (form upload)
+//
+// An update is only taken when it was approved in the store. Approving there
+// makes sig: the HMAC-SHA256 of "type\nversion\nsha256" with the approval
+// password, which this board holds too (ident.storeKey). So nobody needs a
+// password to send an approved file, and nobody can send another one. The
+// file's SHA-256 is worked out while it arrives and must fit as well.
+// A firmware for another chip is always refused; one for another sensor on
+// the same chip needs force=1.
+//
+// The app's page comes from the NAS, so every answer allows other origins.
+
+static char keyId[9] = "";   // tells the app which approval password this board has, without giving it away
+
+static struct {
+  bool seen;             // a file arrived with this request
+  bool ok;               // nothing wrong so far
+  int status;            // HTTP status of the answer when not ok
+  char error[96];
+  char sha[65];          // SHA-256 the sender promised
+  uint32_t size;
+} upd;
+
+static void webAllow()
+{
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Access-Control-Allow-Private-Network", "true");
+}
+
+static void webInfo()
+{
+  char body[512];
+  snprintf(body, sizeof(body),
+           "{\"app\":\"sensorfw\",\"room\":\"%s\",\"type\":\"%s\",\"version\":\"%s\",\"build\":\"" FW_BUILD "\",\"chip\":\"%s\","
+           "\"sensor\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptime\":%lu,\"heap\":%lu,"
+           "\"mqtt\":%s,\"key\":\"%s\"}",
+           ident.room, FW_TYPE, FW_VERSION, CHIP_NAME, SENSOR_NAME, WiFi.localIP().toString().c_str(),
+           WiFi.macAddress().c_str(), (int)WiFi.RSSI(), (unsigned long)(millis() / 1000),
+           (unsigned long)ESP.getFreeHeap(), mqtt.connected() ? "true" : "false", keyId);
+  webAllow();
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(200, "application/json", body);
+}
+
+static void webIdentify()
+{
+  identifyUntil = millis() + IDENTIFY_MS;
+  if (identifyUntil == 0) identifyUntil = 1;
+  webAllow();
+  web.send(200, "application/json", "{\"ok\":true}");
+}
+
+// Anything else: the browser's question before a cross-origin upload, or 404
+static void webOther()
+{
+  webAllow();
+  if (web.method() == HTTP_OPTIONS) {
+    web.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    web.sendHeader("Access-Control-Allow-Headers", "*");
+    web.sendHeader("Access-Control-Max-Age", "600");
+    web.send(204);
+    return;
+  }
+  web.send(404, "application/json", "{\"ok\":false,\"error\":\"not found\"}");
+}
+
+static void updateRefuse(int status, const char *why)
+{
+  upd.ok = false;
+  upd.status = status;
+  strlcpy(upd.error, why, sizeof(upd.error));   // plain text, no quotes: it goes into JSON as it is
+  outf("Firmware from the store refused: %s", why);
+}
+
+static void updateDrop()
+{
+  shaDrop();
+#ifdef ESP8266
+  Update.end();       // without "true": throws away what was written
+#else
+  Update.abort();
+#endif
+}
+
+// The first part of an upload: is this firmware allowed on this board?
+static void updateStart()
+{
+  memset(&upd, 0, sizeof(upd));
+  upd.seen = true;
+  upd.ok = true;
+  String type = web.arg("type"), version = web.arg("version"), sha = web.arg("sha256"), sig = web.arg("sig");
+  if (type.length() == 0 || type.length() > 40 || version.length() == 0 || version.length() > 40 ||
+      sha.length() != 64 || sig.length() != 64) {
+    updateRefuse(400, "type, version, sha256 and sig are needed");
+    return;
+  }
+  if (ident.storeKey[0] == 0) {
+    updateRefuse(403, "this board has no approval password: update it once from the PC");
+    return;
+  }
+  char text[160], want[65];
+  uint8_t mac[32];
+  snprintf(text, sizeof(text), "%s\n%s\n%s", type.c_str(), version.c_str(), sha.c_str());
+  hmacSha256(ident.storeKey, text, mac);
+  toHex(mac, sizeof(mac), want);
+  if (!sameText(want, sig.c_str())) {
+    updateRefuse(403, "not approved for this board: the signature does not fit its approval password");
+    return;
+  }
+  if (type != FW_TYPE) {
+    // "esp32s3-dht11": the chip is the part before the first "-"
+    const char *mine = FW_TYPE;
+    size_t chipLen = strcspn(mine, "-");
+    if (strncmp(type.c_str(), mine, chipLen) != 0 || type.c_str()[chipLen] != '-') {
+      updateRefuse(409, "this firmware is for another chip than " CHIP_NAME);
+      return;
+    }
+    if (web.arg("force") != "1") {
+      updateRefuse(409, "this firmware is for another sensor than " SENSOR_NAME);
+      return;
+    }
+  }
+  strlcpy(upd.sha, sha.c_str(), sizeof(upd.sha));
+#ifdef ESP8266
+  Update.runAsync(true);
+  bool begun = Update.begin((ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000);
+#else
+  bool begun = Update.begin(UPDATE_SIZE_UNKNOWN);
+#endif
+  if (!begun) {
+    updateRefuse(500, "no room in the flash for an update");
+    return;
+  }
+  shaBegin();
+  outf("Firmware %s (%s) from the store arriving", version.c_str(), type.c_str());
+  setLed(LED_BRIGHTNESS, LED_BRIGHTNESS, LED_BRIGHTNESS);   // white / lit
+}
+
+// Called for every part of the uploaded file
+static void webUpdatePart()
+{
+  HTTPUpload &part = web.upload();
+  if (part.status == UPLOAD_FILE_START) {
+    updateStart();
+  } else if (part.status == UPLOAD_FILE_WRITE) {
+    if (!upd.ok) return;   // refused: the rest of the file is read and thrown away
+    if (Update.write(part.buf, part.currentSize) != part.currentSize) {
+      updateDrop();
+      updateRefuse(500, "writing to the flash failed");
+      return;
+    }
+    shaAdd(part.buf, part.currentSize);
+    upd.size += part.currentSize;
+  } else if (part.status == UPLOAD_FILE_END) {
+    if (!upd.ok) return;
+    uint8_t hash[32];
+    char got[65];
+    shaEnd(hash);
+    toHex(hash, sizeof(hash), got);
+    if (strcmp(got, upd.sha) != 0) {
+      updateDrop();
+      updateRefuse(400, "the file does not fit its SHA-256: damaged on the way");
+      return;
+    }
+    if (!Update.end(true)) {
+      updateRefuse(500, "the flash did not take the firmware");
+      return;
+    }
+    outf("Firmware from the store written (%lu bytes), restarting", (unsigned long)upd.size);
+  } else if (part.status == UPLOAD_FILE_ABORTED) {
+    if (upd.ok) updateDrop();
+    updateRefuse(400, "the upload was cut off");
+  }
+}
+
+// Called when the whole request is in: the answer
+static void webUpdateDone()
+{
+  char body[160];
+  int status = 200;
+  if (!upd.seen) {
+    status = 400;
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"no firmware file in the request\"}");
+  } else if (!upd.ok) {
+    status = upd.status;
+    snprintf(body, sizeof(body), "{\"ok\":false,\"error\":\"%s\"}", upd.error);
+  } else {
+    snprintf(body, sizeof(body), "{\"ok\":true,\"size\":%lu}", (unsigned long)upd.size);
+    restartAt = millis() + 1500;   // after the answer has gone out
+    if (restartAt == 0) restartAt = 1;
+  }
+  upd.seen = false;
+  webAllow();
+  web.send(status, "application/json", body);
+}
+
+static void startWeb()
+{
+  if (ident.storeKey[0] != 0) {
+    uint8_t mac[32];
+    char hex[65];
+    hmacSha256(ident.storeKey, "sensorfw-key-id", mac);
+    toHex(mac, sizeof(mac), hex);
+    strlcpy(keyId, hex, sizeof(keyId));
+  }
+  web.on("/info", HTTP_GET, webInfo);
+  web.on("/identify", HTTP_POST, webIdentify);
+  web.on("/update", HTTP_POST, webUpdateDone, webUpdatePart);
+  web.onNotFound(webOther);
+  web.begin();
 }
 
 // Keeps WiFi and MQTT connected without ever blocking the sensor loop for long.
@@ -324,8 +773,10 @@ static void serviceNetwork()
   if (!otaStarted) {
     otaStarted = true;
     startOta();
+    startWeb();
   }
-  ArduinoOTA.handle();   // an update that comes in is received in here
+  ArduinoOTA.handle();   // an update from the PC that comes in is received in here
+  web.handleClient();    // and one from the store in here
 
   if (mqtt.connected()) {
     mqtt.loop();
@@ -336,15 +787,14 @@ static void serviceNetwork()
   lastMqttTry = now ? now : 1;
 
   // "status" is retained and set to "offline" by the broker if we vanish
-  if (mqtt.connect(DEVICE_NAME, DEVICE_NAME, MQTT_PASSWORD,
-                   MQTT_TOPIC_PREFIX "/status", 0, true, "offline")) {
-    mqtt.publish(MQTT_TOPIC_PREFIX "/status", "online", true);
+  if (mqtt.connect(ident.room, ident.room, ident.mqttPass, topic("status"), 0, true, "offline")) {
+    mqtt.publish(topic("status"), "online", true);
     // where to send a firmware update to (tools/ota.py reads this)
-    mqtt.publish(MQTT_TOPIC_PREFIX "/ip", WiFi.localIP().toString().c_str(), true);
-    mqtt.publish(MQTT_TOPIC_PREFIX "/version", FW_VERSION, true);
-    mqtt.publish(MQTT_TOPIC_PREFIX "/board", CHIP_NAME, true);
-    mqtt.publish(MQTT_TOPIC_PREFIX "/sensor_type", SENSOR_NAME, true);
-    outf("MQTT connected to %s:%d", MQTT_HOST, MQTT_PORT);
+    mqtt.publish(topic("ip"), WiFi.localIP().toString().c_str(), true);
+    mqtt.publish(topic("version"), FW_VERSION, true);
+    mqtt.publish(topic("board"), CHIP_NAME, true);
+    mqtt.publish(topic("sensor_type"), SENSOR_NAME, true);
+    outf("MQTT connected to %s:%d", ident.mqttHost, ident.mqttPort);
   } else {
     // -2: broker not reachable, 4: bad user/password, 5: not authorized
     outf("MQTT connect failed (state %d), retrying", mqtt.state());
@@ -376,22 +826,22 @@ static bool publishMeans()
 
   char value[16];
   snprintf(value, sizeof(value), "%.2f", degC);
-  bool ok = mqtt.publish(MQTT_TOPIC_PREFIX "/temperature", value, true);
+  bool ok = mqtt.publish(topic("temperature"), value, true);
   snprintf(value, sizeof(value), "%.2f", rh);
-  ok = mqtt.publish(MQTT_TOPIC_PREFIX "/humidity", value, true) && ok;
+  ok = mqtt.publish(topic("humidity"), value, true) && ok;
   float dew = dewPoint(degC, rh);
   if (!isnan(dew)) {
     snprintf(value, sizeof(value), "%.2f", dew);
-    ok = mqtt.publish(MQTT_TOPIC_PREFIX "/dewpoint", value, true) && ok;
+    ok = mqtt.publish(topic("dewpoint"), value, true) && ok;
   }
   if (!isnan(hPa)) {
     snprintf(value, sizeof(value), "%.2f", hPa);
-    ok = mqtt.publish(MQTT_TOPIC_PREFIX "/pressure", value, true) && ok;
+    ok = mqtt.publish(topic("pressure"), value, true) && ok;
   }
   // WiFi signal of this board: closer to 0 is stronger, below about -80 is weak
   int dBm = isnan(rssi) ? WiFi.RSSI() : (int)lroundf(rssi);
   snprintf(value, sizeof(value), "%d", dBm);
-  ok = mqtt.publish(MQTT_TOPIC_PREFIX "/rssi", value, true) && ok;
+  ok = mqtt.publish(topic("rssi"), value, true) && ok;
 
   if (!ok) {
     out("  -> MQTT publish failed");
@@ -422,20 +872,44 @@ void setup()
   pinMode(PLAIN_LED_PIN, OUTPUT);
 #endif
   setLed(0, 0, 0);          // off, whatever it showed before a reset
+  identityBegin();
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname("sensor-" DEVICE_NAME);   // name shown in the router
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  mqtt.setServer(MQTT_HOST, MQTT_PORT);
-  mqtt.setSocketTimeout(3);
+  if (identified) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setHostname(hostName);   // name shown in the router
+    WiFi.setAutoReconnect(true);
+    WiFi.begin(ident.wifiSsid, ident.wifiPass);
+    mqtt.setServer(ident.mqttHost, ident.mqttPort);
+    mqtt.setSocketTimeout(3);
+  }
 
   delay(2000);              // sensor needs time to settle after power-up
-  outf(SENSOR_NAME " sensor \"%s\" firmware %s ready, joining WiFi \"%s\"", DEVICE_NAME, FW_VERSION, WIFI_SSID);
+  out(FW_MARK);
+  if (identified) {
+    outf(SENSOR_NAME " sensor \"%s\" firmware %s ready, joining WiFi \"%s\"", ident.room, FW_VERSION,
+         ident.wifiSsid);
+  }
 }
 
 void loop()
 {
+  if (!identified) {
+    // a type build on a board that never ran a room build: it does not know
+    // its room, WiFi or passwords
+    static uint32_t lastTold = 0;
+    uint32_t now = millis();
+    if (lastTold == 0 || now - lastTold >= 5000) {
+      lastTold = now ? now : 1;
+      out("This board has no room yet. Flash its room once over USB: pio run -e <room> -t upload");
+    }
+    updateLed();   // red, blinking: no WiFi
+    delay(10);
+    return;
+  }
+  if (restartAt != 0 && (int32_t)(millis() - restartAt) >= 0) {
+    ESP.restart();
+  }
+
   serviceNetwork();
   updateLed();
 
