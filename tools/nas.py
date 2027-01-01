@@ -23,6 +23,12 @@ import urllib.request
 ZERO_SID = "0" * 32
 APP = "sensorboard"
 PER_CALL = 16            # series per request, a limit of the NAS
+# Up to 2 days the NAS hands out every stored point, up to 2,880 a day per
+# series. An answer of about 29,000 points or more never comes (seen on
+# 2027-01-01: a day of 11 series), and the NAS then loses the sign-ins of
+# its web interface as well. 4 series of 2 days stay well below that.
+DETAIL_SPAN = 2 * 86400
+PER_CALL_DETAIL = 4
 LIST_AGE = 60            # seconds the list of series is used again
 RETRY = 60               # seconds until the next try after the NAS did not answer
 
@@ -160,8 +166,9 @@ class NasHistory:
                 series = self._series()
                 ids = sorted(series)
                 step, out = 0, {}
-                for i in range(0, len(ids), PER_CALL):
-                    part = self._ask({"op": "data", "ids": ids[i:i + PER_CALL], "from": int(start), "to": int(end)})
+                per_call = PER_CALL_DETAIL if end - start <= DETAIL_SPAN else PER_CALL
+                for i in range(0, len(ids), per_call):
+                    part = self._ask({"op": "data", "ids": ids[i:i + per_call], "from": int(start), "to": int(end)})
                     step = int(part.get("step") or 0)
                     for sid, rows in (part.get("series") or {}).items():
                         if int(sid) in series and rows:
