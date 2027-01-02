@@ -24,8 +24,10 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   the board's page. With it go SensorBoard Logic 1.1.0 and Firmware Store
   1.0.3 (built, **not installed on the NAS**). All three boards run v1.6.0
   as room builds, sent from the PC 2027-01-02 about 15:55; each answered
-  `/info` with the new values. No store files (`tools/release.py`) and no
-  GitHub Release were made for v1.6.0. What was seen on `ray-office` and
+  `/info` with the new values. The store files for the two types in use
+  were built (`dist/firmware/`, not uploaded to the NAS) and v1.6.0 has a
+  GitHub Release with them attached (made on the user's request). What was
+  seen on `ray-office` and
   what was not: "Not yet verified on hardware".
 - Earlier releases: v1.4.0 was the
   Firmware Store release (identity in flash, type builds, the board's web
@@ -40,11 +42,11 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   so the apps can see them. The page was opened on all three in the Browser
   pane: `http://192.168.1.195/`, `.95/`, `.77/`.
 - Store files for the two types in use are in `dist/firmware/` (not in git),
-  v1.4.0 to v1.5.2: `sensorfw-esp32s3-am2302-<v>.bin` and
+  v1.4.0 to v1.6.0: `sensorfw-esp32s3-am2302-<v>.bin` and
   `sensorfw-esp32s3-dht11-<v>.bin`. The user uploaded and approved the
   v1.4.0 pair on the NAS, and v1.5.1 as well (their report, 2027-01-01
   evening) and the v1.5.0 pair (the store's History in their screenshot);
-  the v1.5.2 pair is not uploaded. v1.5.1 and v1.5.2
+  the v1.5.2 pair is not uploaded. v1.5.1, v1.5.2 and v1.6.0
   each have a GitHub Release with the two files attached (made on the
   user's request each time; `gh` is not installed, it went through the
   GitHub API with git's stored sign-in). The other tags have no Release
