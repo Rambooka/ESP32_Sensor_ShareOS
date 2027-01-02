@@ -18,6 +18,14 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   request through the GitHub API). The dense points of before age out of the
   NAS's day within 24 hours; the Day view of SensorBoard should work again
   about 8 hours after the update (2027-01-01 23:05). Not seen yet.
+- **In the tree after v1.5.2, not committed, not tagged** (written 2027-01-02;
+  it would be v1.6.0): rules with days of the week, with hours that begin or
+  end at sunrise / sunset, and held by hand from the app (`POST
+  /rules/hold`); `GET /history`; more in `/info` and on the board's page
+  (next publish, lowest and highest of today, comfort line, WiFi bars,
+  failed readings, why it last started). With it go SensorBoard Logic 1.1.0
+  and Firmware Store 1.0.3 (not installed on the NAS). `ray-office` runs it
+  as `v1.5.2+`; see "Not yet verified on hardware" for what was seen.
 - Earlier releases: v1.4.0 was the
   Firmware Store release (identity in flash, type builds, the board's web
   server, `tools/release.py`); v1.5.0 added the rules that switch Tuya
@@ -363,8 +371,9 @@ on another origin); `OPTIONS` answers the preflight.
 
 | Request | What it does |
 | --- | --- |
-| `GET /` | the status page (`page.h`): it fetches `/info`, `/rules`, `/rules/log` from the board one after the other every 15 s and only shows them. On every board type; without rules (ESP8266) it shows values and board only |
-| `GET /info` | `app: "sensorfw"`, room, type, version, build (`room`/`type`), chip, sensor, ip, mac, rssi, uptime, heap, mqtt, `key`, and the 30 s means `temperature`, `humidity`, `dewpoint`, `pressure` (`null` without a value) |
+| `GET /` | the status page (`page.h`): it fetches `/info`, `/history`, `/rules`, `/rules/log` from the board one after the other every 15 s and only shows them. On every board type; without rules (ESP8266) it shows values, graphs and board only |
+| `GET /info` | `app: "sensorfw"`, room, type, version, build (`room`/`type`), chip, sensor, ip, mac, rssi, uptime, heap, mqtt, `key`, and the 30 s means `temperature`, `humidity`, `dewpoint`, `pressure` (`null` without a value). After v1.5.2 also `publish_in` (s until the next publish, `null` without a broker), `publish_every`, `t_low`/`t_high`/`h_low`/`h_high` (of today; `today: false` = since the start, on a board without a clock), `reads`, `read_errors`, `wifi_drops` (all since the start), `reset` (why it last started, in words) |
+| `GET /history` | after v1.5.2: the last two hours in RAM, one point a minute (`HISTORY_SLOTS` 120): `step`, `age`, `temperature[]`, `humidity[]`, oldest first, `null` for a gap. Gone after a restart |
 | `POST /identify` | LED blinks white quickly for 10 s (`IDENTIFY_MS`) |
 | `POST /update?type=&version=&sha256=&sig=[&force=1]` | multipart firmware upload; restarts 1.5 s after a good one |
 
@@ -398,7 +407,19 @@ Written fresh from the protocol facts; **no code from ShareOS's GPL
 - A rule: value, `above`/`below` a limit, the value it ends at (`back`), how
   long past the limit first, minutes of the day from/to (-1: always; may go
   over midnight), shortest on and off times, up to 2 devices at the start
-  (`then`) and 2 at the end (`after`), `dry`, `enabled`.
+  (`then`) and 2 at the end (`after`), `dry`, `enabled`. After v1.5.2 also
+  `days` (bit 0 Sunday to bit 6 Saturday; for hours over midnight the day
+  the hours began on counts) and, per end of the hours, sunrise or sunset
+  with -720..720 minutes (`fromSun`/`toSun`, `fromOff`/`toOff`).
+- Sunrise and sunset: `sunUpdate()` works them out once per local day from
+  the `place` line (sunrise equation; its Python port gave London and
+  Auckland times to the minute). A rule with a sun time and no place is
+  refused. Rules with days or hours wait for the clock.
+- A hold (`POST /rules/hold`): the devices of a rule are set as its `then`
+  or `after` says and the rule switches nothing for 1 to 1440 minutes; it
+  goes on judging and logs what it would have done. When the hold is over
+  (or ended from the app) the part the rule is in is done once. Holds are in
+  RAM only: after a restart the hold is gone and nothing is switched.
 - It starts when inside its hours and past the limit; it ends when the value
   is back **or its hours are over**. Only at start and end is a device set
   (query first; a device already as wanted is left alone). A failed set is
@@ -426,26 +447,36 @@ room hannah-bedroom
 serial 1798790000
 tz NZST-12NZDT,M9.5.0,M4.1.0/3
 paused 0
+place <latitude> <longitude>                 (only when a rule uses the sun)
 dev 0 <device id> <ip> <3.3|3.4> <local key as 32 hex digits> <name>
 rule <id> <on> <dry> <value> <above|below> <limit> <back> <for s> <from min> <to min> <min on s> <min off s> <name>
 then <rule id> <dev> {"1":true}
 after <rule id> <dev> {"1":false}
+days <rule id> <mask 1..127>                 (left out for every day)
+sun <rule id> <-|rise|set> <min> <-|rise|set> <min>   (from, to; "-" = the time of the rule line)
 ```
+
+`place`, `days` and `sun` are understood after v1.5.2 only; an older board
+answers 422. `GET /rules` has `"format": 2` on a board that knows them, and
+the app refuses to send them to one that does not.
 
 Web requests (same CORS headers as the others):
 
 | Request | What it does |
 | --- | --- |
-| `GET /rules` | serial, tz, paused, time, `max_*`, devices **without keys**, every rule with `state`, `active`, `pending`, `failing`, `since`, `now`, `note` |
-| `GET /rules/log` | `boot` (random per start) and the last 32 events: `n`, `time`, `up`, `rule`, `what` (`rules`, `started`, `ended`, `set`, `already`, `failed`, `would`, `test`), `value`, `note` |
+| `GET /rules` | serial, tz, paused, time, `max_*`, devices **without keys**, every rule with `state`, `active`, `pending`, `failing`, `since`, `now`, `note`. After v1.5.2 also `format` (2), `place`, `sunrise`, `sunset` (local minutes of today, `null` without a place), and per rule `days`, `from_sun`, `from_off`, `to_sun`, `to_off`, `hold` (`then`/`after`/empty), `hold_left` (s), `past` (s the value has been past the limit of a rule that has not started) |
+| `GET /rules/log` | `boot` (random per start) and the last 32 events: `n`, `time`, `up`, `rule`, `what` (`rules`, `started`, `ended`, `set`, `already`, `failed`, `would`, `test`, `hold`), `value`, `note` |
 | `POST /rules?serial=&sig=` | body = hex of 16 random bytes + AES-128-CTR(rules text), those bytes the first counter |
 | `POST /rules/test?rule=&part=then\|after&serial=&sig=` | does one part of a rule now |
+| `POST /rules/hold?rule=&part=then\|after\|none&minutes=&serial=&sig=` | after v1.5.2: holds a rule for 1..1440 minutes, `none` (minutes 0) ends a hold |
 
 - Sign key = hex text of HMAC-SHA256(approval key, `sensorfw-rules-mac`);
   crypt key = first 16 bytes of HMAC-SHA256(approval key,
   `sensorfw-rules-enc`). `sig` = HMAC-SHA256(sign key,
   `"rules\n<room>\n<serial>\n" + body`), for a test
-  `"test\n<room>\n<serial>\n" + "<rule>\n<part>"`.
+  `"test\n<room>\n<serial>\n" + "<rule>\n<part>"`, for a hold
+  `"hold\n<room>\n<serial>\n" + "<rule>\n<part>\n<minutes>"` (a test and
+  a hold share one last serial).
 - Refusals: no key on the board 403, wrong signature 403, malformed 400, too
   long 413, serial not above the stored one 409 (a test: not above the last
   test's), text not understood 422 (`line N: why`), flash 500.
@@ -565,6 +596,8 @@ outside its folder except the ShareOS SDK (`/_shareos/app.js`, `theme.css`).
   `autoFind()` when a room with a value in the last 10 minutes has no board
   that answers; at most every 10 minutes for the same rooms). Addresses found
   are kept in `store.json`.
+- From 1.0.3 a board's address is a link to the board's own page
+  (`boardLink()`, new tab; the ShareOS app frame allows pop-ups).
 - The user asked for the list to fill itself from the NAS's MQTT data; do not
   bring back a manual step. Publishing the address as a number was considered
   and dropped: the NAS would store it and SensorBoard would graph it.
@@ -610,7 +643,21 @@ the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
   from the boards). It reads TuyaPulse's `smarthome/tuya_devices.json`
   (`name`, `room`, `ip`, `devId`, `key`, `proto`, `dp`) and, for board
   addresses, `firmwarestore/store.json`; it writes neither.
-- One device per rule in the editor (the firmware allows two per part).
+- From 1.1.0 a rule may have a second device (`rule.more`, one entry:
+  `device`, `then`, `after`; `parts(rule)` lists both), days of the week
+  (`rule.days`, left out for every day) and hours that begin or end at
+  sunrise / sunset (`hours.from_sun`, `from_off`, `to_sun`, `to_off`; the
+  clock times are kept beside them). The place of the house (`cfg.place`,
+  latitude and longitude) is set in the settings and sent only with rules
+  that use the sun.
+- **Hold** asks the board to hold a rule (`holdRule()`); it needs the rules
+  on the board and `format >= 2`.
+- **Timeline** tab: the values of one sensor from `ShareOS.sensors.data()`
+  (24 hours or 7 days), the limits of its rules, and per rule a lane with
+  the times it was active, taken from the collected log (`tlPeriods()`:
+  `started`/`ended`, `hold`, `failed`). The log has gaps (32 events on a
+  board, collected only while the app is open): a period without its start
+  or end in the log is drawn faded and not counted.
 - "On the board" means: the digest of the rules text (without the serial)
   equals the one stored at the last send, and the board reports that serial.
 - The approval password is asked once per page visit, checked against the
@@ -623,7 +670,9 @@ the Firmware Store's), `aes.js` (`slAesCtr`, AES-128-CTR in plain JS),
   keeps a board that answered in the last 90 s. The Firmware Store still has
   one try of 4 s; that may be why `ray-office` was missing there once.
 - Checks and stand-in: as for the Firmware Store. The stand-in also answers
-  `POST /_shareos/cgi/tuya` (`status`) and holds a `tuya_devices.json`. To
+  `POST /_shareos/cgi/tuya` (`status`), `sensors` `data`, and holds a
+  `tuya_devices.json`. A pretend board on a second local port can serve the
+  page of `page.h` and answer the rules requests with a test password. To
   send to a real board from the test page without the approval password
   passing through a tool call, let the stand-in serve it once on 127.0.0.1
   and assign it to `pass` in the page.
@@ -790,6 +839,21 @@ uncommitted changes. Consequences:
   update password is the same one, so the old firmware would refuse it).
 
 ## Not yet verified on hardware
+
+- Written after v1.5.2 (would be v1.6.0): `ray-office` runs it as an
+  uncommitted build (`v1.5.2+`, sent 2027-01-02 12:05, rules empty again
+  afterwards). Seen there after 3.6 hours: the page with graphs, lowest and
+  highest, comfort line, countdown, counts and restart reason; `/history`
+  full; sunrise 06:05 and sunset 20:43 for Auckland. With a **dry** rule and
+  a made-up device: a sun rule without place refused (422), a hold with a
+  wrong signature refused (403), hold at start, ended from the app, hold at
+  end running out after its minute; each logged `hold` and `would`. Not
+  tried: a hold that really switches a device, a hold over a new rule set or
+  a restart, a rule inside sun hours or limited to some days actually
+  starting, the `past` countdown, any of it from the app on the real NAS
+  (Logic 1.1.0 and Firmware Store 1.0.3 were tried against a pretend box
+  and board only; the timeline's bars with made-up log entries), the other
+  chip types, the restart reason text on the ESP8266.
 
 - Rules: seen working on `ray-office` (2027-01-01) against a pretend plug on
   the PC, protocol 3.3 and 3.4: start, end by value, end by hours, retry

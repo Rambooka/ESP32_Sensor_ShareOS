@@ -55,6 +55,9 @@ td.acts { padding-right: 0; }
 td.acts > div { display: flex; justify-content: flex-end; gap: 6px; }
 td.acts button { white-space: nowrap; }
 .sub { display: block; font-size: 12px; color: var(--sos-muted); }
+a { color: var(--sos-accent); }
+.sub a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.sub a:hover { color: var(--sos-accent); }
 .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
 .empty td { color: var(--sos-muted); text-align: center; padding: 22px 0; }
 .hint { margin: 10px 0 0; font-size: 12px; color: var(--sos-muted); }

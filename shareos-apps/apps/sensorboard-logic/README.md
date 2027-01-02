@@ -14,15 +14,22 @@ switching while the box is off.
 - **Rules** – one panel per sensor. A rule has a value (temperature, humidity,
   dew point, air pressure, WiFi signal), a limit it starts at (above or
   below), the value it ends at, optionally how long the value must stay past
-  the limit, hours of the day, and shortest on and off times. It switches one
-  Tuya device on or off at the start and at the end, or sets data points you
-  give as JSON. Each rule shows how it stands on the board: waiting, active,
+  the limit, hours of the day (times, or sunrise / sunset with minutes before
+  or after), days of the week, and shortest on and off times. It switches one
+  or two Tuya devices on or off at the start and at the end, or sets data
+  points you give as JSON. Each rule shows how it stands on the board: waiting, active,
   outside its hours, device not reached.
 - **Send to board** – changes are saved on the box first; *Send to board* puts
   the rules of a sensor on its board. It asks for the approval password (the
   one of the Firmware Store) once per visit.
 - **Try** – has the board do the start or the end of a rule now, to see that
   it reaches the device.
+- **Hold** – keeps a rule's devices on or off for 15 minutes to 24 hours,
+  whatever the value is. Afterwards the rule decides again and switches if it
+  has to. The board keeps a hold in its memory only: a restart ends it.
+- **Timeline** – the values of a sensor over 24 hours or 7 days with the
+  limits of its rules and the times each rule was active. Those times come
+  from the log, so a time the app was closed for long may be missing.
 - **Dry run** and **Pause** – a rule in dry run, or a paused sensor, only
   writes into the log what it would have switched.
 - **Devices** – the Tuya devices of the TuyaPulse app (its list in your
@@ -54,8 +61,11 @@ switching while the box is off.
   of the sensors". Permissions: `files` (the rules in your personal folder,
   the list of the TuyaPulse app), `sensors` (which sensors there are), `tuya`
   (*Read state*), `status`.
-- Sensor boards with an ESP32 and firmware **v1.5.0 or newer**. ESP8266
-  boards cannot run rules.
+- Sensor boards with an ESP32 and firmware **v1.5.0 or newer**; days of the
+  week, sunrise / sunset and *Hold* need **v1.6.0**. ESP8266 boards cannot
+  run rules.
+- For sunrise and sunset: the place of the house (latitude and longitude) in
+  the settings. It is sent to the boards, nowhere else.
 - Tuya devices with the local protocol 3.3 or 3.4 and a fixed address in the
   home network. The board needs a device's address, id and local key; the app
   takes them from TuyaPulse.

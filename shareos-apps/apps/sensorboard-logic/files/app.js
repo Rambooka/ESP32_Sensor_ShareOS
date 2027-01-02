@@ -7,7 +7,7 @@
  *
  * The rules RUN ON THE SENSOR BOARD, from the board's own values, and the board
  * talks to the Tuya device itself. This page only sets them up:
- *   smarthome/sensorboard-logic.json      the rules per sensor, where the boards are
+ *   smarthome/sensorboard-logic.json      the rules per sensor, where the boards are, the place of the house
  *   smarthome/sensorboard-logic-log.json  what the boards reported, newest last
  *   smarthome/tuya_devices.json           read only: the devices of the TuyaPulse app
  * in the personal folder of the box (ShareOS.fs, permission "files").
@@ -45,6 +45,7 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>'"]/g, (c) => ({ '&':
 const DIR = 'smarthome', FILE = 'sensorboard-logic.json', LOG_FILE = 'sensorboard-logic-log.json', TUYA_FILE = 'tuya_devices.json';
 const MAX_LOG = 2000;          // entries kept
 const SHOWN_LOG = 300;         // entries listed
+const HOLD_MINUTES = [15, 30, 60, 120, 240, 480, 720, 1440];   // how long a rule can be held by hand
 const POLL_MS = 20000;         // how often the boards are asked while the app is open
 const FRESH = 600;             // a room with a value on the box in the last 10 minutes has its board switched on
 const RESCAN_MS = 600000;      // the network is searched again at the earliest after this, for the same rooms
@@ -63,7 +64,10 @@ const KINDS = {
   rssi: { label: 'WiFi signal', unit: 'dBm', step: 1, gap: 5 }
 };
 const EVENTS = { rules: 'new rules', started: 'rule started', ended: 'rule ended', set: 'device switched', already: 'device was already so',
-  failed: 'failed', would: 'would have switched', test: 'tried from the app' };
+  failed: 'failed', would: 'would have switched', test: 'tried from the app', hold: 'held by hand' };
+// days of the week as the board counts them (0: Sunday), listed from Monday on
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], DAY_ORDER = [1, 2, 3, 4, 5, 6, 0], EVERY_DAY = 127;
+const SUN = { rise: 'sunrise', set: 'sunset' };
 
 // The board works out the hours of a rule itself and needs the time zone in
 // POSIX form for that (with the daylight-saving rule inside).
@@ -84,7 +88,7 @@ const ZONES = {
 };
 
 let root = null;                                   // the personal folder of the box
-let cfg = { format: 1, tz: '', boards: {}, devices: [], rooms: {} };
+let cfg = { format: 1, tz: '', place: null, boards: {}, devices: [], rooms: {} };
 let tuyaPulse = [];                                // the devices of the TuyaPulse app
 let tuyaProblem = '';
 let hints = {};                                    // room -> address, from the Firmware Store's list
@@ -97,6 +101,9 @@ let nasNow = 0;
 let deviceState = {};                              // device id -> { dps } or { error }
 let scanning = false, scanned = 0, scannedFor = '';
 let tab = 'rules';
+const TABS = ['rules', 'timeline', 'devices', 'log'];
+// the timeline: the values of one sensor with the times its rules were active
+let tl = { room: '', range: 'day', data: null, key: '', at: 0, problem: '' };
 let working = false;                               // a send is running: no polling meanwhile
 let pass = '';                                     // the approval password, kept until the page is closed
 
@@ -121,6 +128,25 @@ const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
 const unhex = (text) => Uint8Array.from(text.match(/../g) || [], (h) => parseInt(h, 16));
 const utf8 = (text) => new TextEncoder().encode(text);
 const minutes = (hhmm) => { const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || ''); return m && +m[1] < 24 && +m[2] < 60 ? +m[1] * 60 + +m[2] : -1; };
+const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+function daysText(mask) {
+  if (!mask || mask === EVERY_DAY) return '';
+  if (mask === 62) return 'Mon to Fri';
+  if (mask === 65) return 'Sat and Sun';
+  return DAY_ORDER.filter((i) => (mask >> i) & 1).map((i) => DAY_NAMES[i]).join(', ');
+}
+// One end of a rule's hours in words: a time, or sunrise / sunset with minutes
+// before or after. sun: what the board says about today ({ sunrise, sunset } in minutes)
+function edgeText(hours, side, sun) {
+  const kind = hours[side + '_sun'], off = hours[side + '_off'] || 0;
+  if (!kind) return hours[side];
+  const at = sun ? sun[SUN[kind]] : null;
+  return `${off ? `${Math.abs(off)} min ${off < 0 ? 'before' : 'after'} ` : ''}${SUN[kind]}${at == null ? '' : ` (${hhmm((((at + off) % 1440) + 1440) % 1440)} today)`}`;
+}
+// What a rule switches: its first device and, if it has one, a second
+const parts = (rule) => [{ device: rule.device, then: rule.then, after: rule.after }].concat(Array.isArray(rule.more) ? rule.more.filter(isObject).slice(0, 1) : []);
+// What only a firmware from v1.6.0 on understands
+const needsNew = (rule) => (!!rule.days && rule.days !== EVERY_DAY) || (!!rule.hours && !!(rule.hours.from_sun || rule.hours.to_sun));
 // A name as one word for the rules text, at most as long as the board keeps
 function word(name) {
   let text = String(name || '').trim();
@@ -187,8 +213,8 @@ function dialogFields() {
 function dialogShow() {
   const f = dialogFields();
   $('dlg-body').querySelectorAll('[data-when]').forEach((el) => {
-    const [name, value] = el.dataset.when.split('=');
-    el.hidden = String(f[name]) !== value;
+    const m = /^(\w+)(!?=)(.*)$/.exec(el.dataset.when);
+    el.hidden = (String(f[m[1]]) === m[3]) === (m[2] === '!=');
   });
 }
 function dialogError(text) { $('dlg-error').textContent = text; $('dlg-error').hidden = !text; }
@@ -242,7 +268,8 @@ function normal(j) {
   Object.entries(isObject(j.rooms) ? j.rooms : {}).forEach(([room, r]) => {
     if (ROOM_RE.test(room) && isObject(r)) rooms[room] = { paused: !!r.paused, rules: Array.isArray(r.rules) ? r.rules.filter(isObject) : [], sent: isObject(r.sent) ? r.sent : null };
   });
-  return { format: 1, tz: typeof j.tz === 'string' ? j.tz : '', boards: isObject(j.boards) ? j.boards : {},
+  const place = isObject(j.place) && Number.isFinite(j.place.lat) && Number.isFinite(j.place.lon) ? { lat: j.place.lat, lon: j.place.lon } : null;
+  return { format: 1, tz: typeof j.tz === 'string' ? j.tz : '', place, boards: isObject(j.boards) ? j.boards : {},
     devices: Array.isArray(j.devices) ? j.devices.filter(isObject) : [], rooms };
 }
 // Every change reads the file again first: the app may be open in another window.
@@ -315,7 +342,7 @@ function cleanDps(text) {
   if (out.length > LIMITS.dps || /[^\x20-\x7e]/.test(out)) throw new Error(`The data points are too long or have special characters (at most ${LIMITS.dps} plain characters).`);
   return out;
 }
-const rulesUsing = (id) => Object.entries(cfg.rooms).flatMap(([room, r]) => r.rules.filter((x) => x.device === id).map((x) => `${x.name} (${room})`));
+const rulesUsing = (id) => Object.entries(cfg.rooms).flatMap(([room, r]) => r.rules.filter((x) => parts(x).some((p) => p.device === id)).map((x) => `${x.name} (${room})`));
 
 /* ---------- the rules as the board reads them ---------- */
 
@@ -325,17 +352,36 @@ function rulesText(room, serial) {
   const all = devices(), used = [];
   const lines = ['sensorfw-rules 1', `room ${room}`, `serial ${serial}`, `tz ${zone().tz}`, `paused ${r.paused ? 1 : 0}`], body = [];
   if (r.rules.length > LIMITS.rules) throw new Error(`A board holds at most ${LIMITS.rules} rules.`);
+  const board = live[room] && live[room].rules;
+  let sun = false;
   r.rules.forEach((rule) => {
-    const d = all.find((x) => x.id === rule.device);
-    if (!d) throw new Error(`Rule "${rule.name}": its device is not in the list of devices any more.`);
-    if (d.why) throw new Error(`Rule "${rule.name}": ${d.name} cannot be used (${d.why}).`);
-    if (!used.includes(d)) used.push(d);
-    const from = rule.hours ? minutes(rule.hours.from) : -1, to = rule.hours ? minutes(rule.hours.to) : -1;
+    if (needsNew(rule) && board && !(board.format >= 2)) throw new Error(`Rule "${rule.name}" uses days of the week or sunrise / sunset: the board needs firmware v1.6.0 or newer for that (it runs ${(live[room].info || {}).version || 'an older one'}).`);
+    const acts = parts(rule).map((p) => {
+      const d = all.find((x) => x.id === p.device);
+      if (!d) throw new Error(`Rule "${rule.name}": its device is not in the list of devices any more.`);
+      if (d.why) throw new Error(`Rule "${rule.name}": ${d.name} cannot be used (${d.why}).`);
+      if (!used.includes(d)) used.push(d);
+      return { d, p };
+    });
+    const h = rule.hours;
+    // an end of the hours at sunrise or sunset: the "sun" line says so, the time here is not used
+    const from = !h ? -1 : h.from_sun ? 0 : minutes(h.from), to = !h ? -1 : h.to_sun ? 0 : minutes(h.to);
     body.push(['rule', rule.id, rule.enabled ? 1 : 0, rule.dry ? 1 : 0, rule.value, rule.op, num(rule.limit), num(rule.back), Math.round((rule.for_min || 0) * 60), from, to,
       Math.round((rule.min_on_min || 0) * 60), Math.round((rule.min_off_min || 0) * 60), word(rule.name)].join(' '));
-    body.push(`then ${rule.id} ${used.indexOf(d)} ${rule.then}`);
-    if (rule.after) body.push(`after ${rule.id} ${used.indexOf(d)} ${rule.after}`);
+    acts.forEach(({ d, p }) => {
+      body.push(`then ${rule.id} ${used.indexOf(d)} ${p.then}`);
+      if (p.after) body.push(`after ${rule.id} ${used.indexOf(d)} ${p.after}`);
+    });
+    if (rule.days && rule.days !== EVERY_DAY) body.push(`days ${rule.id} ${rule.days}`);
+    if (h && (h.from_sun || h.to_sun)) {
+      sun = true;
+      body.push(`sun ${rule.id} ${h.from_sun || '-'} ${h.from_sun ? Math.round(h.from_off || 0) : 0} ${h.to_sun || '-'} ${h.to_sun ? Math.round(h.to_off || 0) : 0}`);
+    }
   });
+  if (sun) {
+    if (!cfg.place) throw new Error('Rules with sunrise or sunset need the place of the house: set it in the settings (⚙).');
+    lines.push(`place ${cfg.place.lat.toFixed(4)} ${cfg.place.lon.toFixed(4)}`);
+  }
   if (used.length > LIMITS.devices) throw new Error(`The rules of one board can use at most ${LIMITS.devices} devices.`);
   used.forEach((d, i) => lines.push(`dev ${i} ${d.id} ${d.ip} ${d.proto} ${hex(utf8(d.key))} ${word(d.name)}`));
   const text = lines.concat(body).join('\n') + '\n';
@@ -437,9 +483,9 @@ async function readNas() {
     const box = await NAS.list(), by = {}, order = [];
     box.series.slice().sort((a, b) => a.id - b.id).forEach((s) => {
       if (!ROOM_RE.test(s.device)) return;
-      if (!by[s.device]) { by[s.device] = { time: 0 }; order.push(s.device); }
+      if (!by[s.device]) { by[s.device] = { time: 0, ids: {} }; order.push(s.device); }
       by[s.device].time = Math.max(by[s.device].time, s.time || 0);
-      if (KINDS[s.name]) by[s.device][s.name] = s.value;
+      if (KINDS[s.name]) { by[s.device][s.name] = s.value; by[s.device].ids[s.name] = s.id; }
     });
     nas = by; nasOrder = order; nasNow = box.now || now();
   } catch (_) { /* then the list stays as it was */ }
@@ -511,14 +557,21 @@ async function findBoards() {
 
 /* ---------- view ---------- */
 
-function sentence(rule) {
-  const k = KINDS[rule.value] || KINDS.temperature, d = deviceBy(rule.device), name = d ? d.name : 'a device that is gone';
+function sentence(rule, room) {
+  const k = KINDS[rule.value] || KINDS.temperature, sun = room && live[room] && live[room].rules;
+  const acts = parts(rule).map((p) => { const d = deviceBy(p.device); return { p, d, name: d ? d.name : 'a device that is gone' }; });
   let s = `When the ${k.label} ${rule.op === 'above' ? 'goes above' : 'falls below'} ${num(rule.limit)} ${k.unit}`;
   if (rule.for_min) s += ` for ${num(rule.for_min)} min`;
-  s += `: ${name} ${actionText(rule.then, d)}. `;
-  s += `${rule.after ? `${name} ${actionText(rule.after, d)}` : 'Ends'} when it is back ${rule.op === 'above' ? 'below' : 'above'} ${num(rule.back)} ${k.unit}`;
-  s += rule.hours ? `, or at ${rule.hours.to}. Only between ${rule.hours.from} and ${rule.hours.to}.` : '.';
+  s += `: ${acts.map((a) => `${a.name} ${actionText(a.p.then, a.d)}`).join(', ')}. `;
+  s += `${acts.filter((a) => a.p.after).map((a) => `${a.name} ${actionText(a.p.after, a.d)}`).join(', ') || 'Ends'} when it is back ${rule.op === 'above' ? 'below' : 'above'} ${num(rule.back)} ${k.unit}`;
+  s += rule.hours ? `, or at ${edgeText(rule.hours, 'to', sun)}. Only between ${edgeText(rule.hours, 'from', sun)} and ${edgeText(rule.hours, 'to', sun)}.` : '.';
+  if (daysText(rule.days)) s += ` Only on ${daysText(rule.days)}.`;
   return s;
+}
+// A hold as the board reports it, in words: "held on, 43 min left"
+function holdText(rule, onBoard) {
+  const first = parts(rule)[0], d = deviceBy(first.device), what = actionText(onBoard.hold === 'then' ? first.then : first.after, d);
+  return `held ${what === 'on' || what === 'off' ? what : onBoard.hold === 'then' ? 'as at its start' : 'as at its end'}, ${span(onBoard.hold_left)} left`;
 }
 function ruleState(rule, onBoard, step) {
   if (!rule.enabled) return badge('', 'switched off');
@@ -532,7 +585,8 @@ function ruleState(rule, onBoard, step) {
   else if (onBoard.state === 'waiting') b = badge('info', 'waiting');
   else if (onBoard.state === 'outside its hours') b = badge('', 'outside its hours');
   else b = badge('warn', onBoard.state);
-  return b + (rule.dry ? ' ' + badge('warn', 'dry run', 'It only writes into the log what it would switch.') : '') + value;
+  const held = onBoard.hold ? ' ' + badge('warn', holdText(rule, onBoard), 'Held by hand from the app. Afterwards the rule decides again.') : '';
+  return b + held + (rule.dry ? ' ' + badge('warn', 'dry run', 'It only writes into the log what it would switch.') : '') + value;
 }
 function roomPanel(room) {
   const r = cfg.rooms[room] || { rules: [], paused: false }, l = live[room] || {}, info = l.info, box = nas[room] || {};
@@ -545,14 +599,15 @@ function roomPanel(room) {
   else board = '';
   const stepBadge = !able ? '' : step.state === 'ok' ? badge('ok', 'on the board') : step.state === 'changed' ? badge('warn', 'changed: not on the board yet')
     : step.state === 'bad' ? badge('err', 'cannot be sent', step.text) : '';
-  const clock = able && !info.clock && r.rules.some((x) => x.hours) ? badge('warn', 'the board has no clock yet', 'It gets the time from the internet. Rules with hours wait for it.') : '';
+  const clock = able && !info.clock && r.rules.some((x) => x.hours || needsNew(x)) ? badge('warn', 'the board has no clock yet', 'It gets the time from the internet. Rules with hours or days wait for it.') : '';
   const boardRules = (l.rules && l.rules.rules) || [];
   const rows = r.rules.map((rule) => {
     const onBoard = step.state === 'ok' ? boardRules.find((x) => x.id === rule.id) : null;
-    return `<tr class="${rule.enabled ? '' : 'disabled'}"><td><strong>${esc(rule.name)}</strong><span class="rule-text">${esc(sentence(rule))}</span></td>
+    return `<tr class="${rule.enabled ? '' : 'disabled'}"><td><strong>${esc(rule.name)}</strong><span class="rule-text">${esc(sentence(rule, room))}</span></td>
       <td>${ruleState(rule, onBoard, step)}</td><td class="last">${esc((onBoard && onBoard.note) || '')}</td>
       <td class="acts"><div>
         <button class="small" data-act="toggle" data-room="${esc(room)}" data-id="${esc(rule.id)}">${rule.enabled ? 'Switch off' : 'Switch on'}</button>
+        <button class="small" data-act="hold" data-room="${esc(room)}" data-id="${esc(rule.id)}" title="Keep its devices on or off for a while, whatever the value is">Hold</button>
         <button class="small" data-act="try" data-room="${esc(room)}" data-id="${esc(rule.id)}">Try</button>
         <button class="small" data-act="edit" data-room="${esc(room)}" data-id="${esc(rule.id)}">Edit</button>
         <button class="small danger" data-act="delete" data-room="${esc(room)}" data-id="${esc(rule.id)}">Delete</button>
@@ -611,10 +666,155 @@ function showLog() {
 }
 function render() {
   $('tabs').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.tab === tab ? 'true' : 'false'));
-  ['rules', 'devices', 'log'].forEach((t) => { $('tab-' + t).hidden = t !== tab; });
+  TABS.forEach((t) => { $('tab-' + t).hidden = t !== tab; });
   showRules();
+  if (tab === 'timeline') showTimeline();
   if (tab === 'devices') showDevices();
   if (tab === 'log') showLog();
+}
+
+/* ---------- timeline: the values of a sensor and when its rules were active ---------- */
+
+const TL_SPAN = { day: 86400, week: 7 * 86400 };
+// the sensors worth a timeline: those with rules first
+const tlRooms = () => { const names = roomNames(); return names.filter((r) => (cfg.rooms[r] || { rules: [] }).rules.length).concat(names.filter((r) => !(cfg.rooms[r] || { rules: [] }).rules.length)); };
+// the values to draw: those the rules of the room watch, else the temperature
+function tlKinds(room) {
+  const kinds = [...new Set(((cfg.rooms[room] || {}).rules || []).map((r) => r.value).filter((k) => KINDS[k]))];
+  return kinds.length ? kinds : ['temperature'];
+}
+async function loadTimeline(force) {
+  if (!tlRooms().includes(tl.room)) tl.room = tlRooms()[0] || '';
+  const room = tl.room, kinds = tlKinds(room), key = `${room}|${tl.range}|${kinds.join(',')}`;
+  if (!room || !NAS) { showTimeline(); return; }
+  if (!force && key === tl.key && Date.now() - tl.at < 55000) { showTimeline(); return; }
+  const ids = (nas[room] && nas[room].ids) || {}, wanted = kinds.filter((k) => ids[k] != null);
+  const to = now() + 1, from = to - TL_SPAN[tl.range];
+  if (key !== tl.key) { tl.data = null; tl.problem = ''; tl.key = key; showTimeline(); }
+  tl.at = Date.now();
+  try {
+    const series = {};
+    if (wanted.length) {
+      const r = await NAS.data(wanted.map((k) => ids[k]), from, to);
+      // every point as [time, value]: a mean comes as [time, mean, lowest, highest]
+      wanted.forEach((k) => { series[k] = ((r.series || {})[ids[k]] || []).map((p) => [p[0], p[1]]); });
+    }
+    if (key !== tl.key) return;                    // another sensor was chosen meanwhile
+    tl.data = { from, to, series };
+    tl.problem = '';
+  } catch (e) {
+    if (key !== tl.key) return;
+    tl.problem = 'The values could not be read from the box: ' + e.message;
+    tl.at = 0;
+  }
+  showTimeline();
+}
+// When a rule was active and when it was held, from what the boards reported.
+// The log has gaps: a board keeps 32 events and the app collects them only
+// while it is open, so a start or an end may be missing.
+function tlPeriods(room, rule, from, to) {
+  const events = log.filter((e) => e.room === room && e.rule === rule.id).map((e) => ({ ...e, at: e.t || e.seen })).sort((a, b) => a.at - b.at || a.n - b.n);
+  const onBoard = ((live[room] && live[room].rules && live[room].rules.rules) || []).find((x) => x.id === rule.id);
+  const active = [], holds = [], failed = [];
+  let open = null, hold = null, last = null;
+  events.forEach((e) => {
+    if (e.what === 'started') {
+      if (open == null) open = e.at;
+    } else if (e.what === 'ended') {
+      // without a start in the log: from the event before it, marked as a guess
+      active.push(open != null ? { a: open, b: e.at } : { a: last == null ? from : last, b: e.at, guess: 'its start is not in the log' });
+      open = null;
+    } else if (e.what === 'hold') {
+      const m = /^as at its (start|end) for (\d+) min/.exec(e.note);
+      if (hold) { holds.push({ a: hold.a, b: Math.min(hold.until, e.at), part: hold.part }); hold = null; }
+      if (m) hold = { a: e.at, until: e.at + m[2] * 60, part: m[1] === 'start' ? 'then' : 'after' };
+    } else if (e.what === 'failed') {
+      failed.push(e.at);
+    }
+    last = e.at;
+  });
+  if (open != null) active.push(onBoard && onBoard.active ? { a: open, b: to } : { a: open, b: Math.min(to, open + 60), guess: 'its end is not in the log' });
+  if (hold) holds.push({ a: hold.a, b: Math.min(hold.until, to), part: hold.part });
+  const inside = (p) => p.b > from && p.a < to;
+  return { active: active.filter(inside), holds: holds.filter(inside), failed: failed.filter((t) => t >= from && t <= to) };
+}
+function tlTicks(lo, hi, count) {
+  const raw = (hi - lo || 1) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw), ticks = [];
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 0.999; v += step) ticks.push(+v.toFixed(10));
+  return ticks;
+}
+function tlTimeTicks(from, to) {
+  const ticks = [], d = new Date(from * 1000), week = to - from > 2 * 86400;
+  d.setMinutes(0, 0, 0);
+  if (week) d.setHours(0);
+  for (;;) {
+    if (week) d.setDate(d.getDate() + 1); else d.setHours(d.getHours() + 1);
+    const t = d.getTime() / 1000;
+    if (t >= to) break;
+    if (week || d.getHours() % 3 === 0) ticks.push([t, week ? d.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric' }) : d.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })]);
+  }
+  return ticks;
+}
+const tlClock = (t, week) => new Date(t * 1000).toLocaleString(LOCALE, week ? { weekday: 'short', hour: '2-digit', minute: '2-digit' } : { hour: '2-digit', minute: '2-digit' });
+// One graph: the value as a line, the limits of the rules, and below it one
+// lane per rule with the times it was active (and held, and failed)
+function tlChart(room, kind, width) {
+  const k = KINDS[kind], { from, to, series } = tl.data, pts = series[kind] || [], week = tl.range === 'week';
+  const rules = ((cfg.rooms[room] || {}).rules || []).filter((r) => r.value === kind);
+  const L = 46, R = 12, TOP = 10, PLOT = 170, AXIS = 22, LANE = 30, W = Math.max(320, width), H = TOP + PLOT + AXIS + LANE * rules.length + 4;
+  let lo = Infinity, hi = -Infinity;
+  pts.forEach((p) => { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
+  rules.forEach((r) => { lo = Math.min(lo, r.limit, r.back); hi = Math.max(hi, r.limit, r.back); });
+  if (!Number.isFinite(lo)) { lo = 0; hi = 1; }
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const ticks = tlTicks(lo, hi, 4);
+  lo = ticks[0]; hi = ticks[ticks.length - 1];
+  const x = (t) => L + (Math.min(to, Math.max(from, t)) - from) / (to - from) * (W - L - R), y = (v) => TOP + (hi - v) / (hi - lo) * PLOT;
+  const f1 = (v) => v.toFixed(1);
+  let out = '';
+  const periods = rules.map((r) => tlPeriods(room, r, from, to));
+  // active times behind the line
+  periods.forEach((p) => p.active.forEach((a) => { out += `<rect class="tl-shade" x="${f1(x(a.a))}" y="${TOP}" width="${f1(Math.max(1, x(a.b) - x(a.a)))}" height="${PLOT}"/>`; }));
+  ticks.forEach((t) => { out += `<line class="tl-grid" x1="${L}" x2="${W - R}" y1="${f1(y(t))}" y2="${f1(y(t))}"/><text class="tl-text" x="${L - 6}" y="${f1(y(t) + 4)}" text-anchor="end">${esc(num(t))}</text>`; });
+  tlTimeTicks(from, to).forEach(([t, label]) => { if (x(t) > L + 14 && x(t) < W - R - 14) out += `<line class="tl-grid" x1="${f1(x(t))}" x2="${f1(x(t))}" y1="${TOP + PLOT}" y2="${TOP + PLOT + 4}"/><text class="tl-text" x="${f1(x(t))}" y="${TOP + PLOT + 16}" text-anchor="middle">${esc(label)}</text>`; });
+  // where the rules start (a full line) and end (a dashed one)
+  rules.forEach((r) => {
+    out += `<line class="tl-limit" x1="${L}" x2="${W - R}" y1="${f1(y(r.limit))}" y2="${f1(y(r.limit))}"><title>${esc(`${r.name}: starts ${r.op} ${num(r.limit)} ${k.unit}`)}</title></line>`;
+    if (r.back !== r.limit) out += `<line class="tl-limit back" x1="${L}" x2="${W - R}" y1="${f1(y(r.back))}" y2="${f1(y(r.back))}"><title>${esc(`${r.name}: ends at ${num(r.back)} ${k.unit}`)}</title></line>`;
+  });
+  // the value; a sensor that was silent leaves a gap
+  const gaps = pts.slice(1).map((p, i) => p[0] - pts[i][0]).sort((a, b) => a - b), most = Math.max(900, 4 * (gaps[gaps.length >> 1] || 0));
+  let run = [];
+  const flush = () => { if (run.length > 1) out += `<polyline class="tl-line" points="${run.join(' ')}"/>`; else if (run.length) out += `<circle class="tl-dot" cx="${run[0].split(',')[0]}" cy="${run[0].split(',')[1]}" r="2"/>`; run = []; };
+  pts.forEach((p, i) => { if (i && p[0] - pts[i - 1][0] > most) flush(); run.push(`${f1(x(p[0]))},${f1(y(p[1]))}`); });
+  flush();
+  if (!pts.length) out += `<text class="tl-text" x="${(L + W - R) / 2}" y="${TOP + PLOT / 2}" text-anchor="middle">The box has no ${esc(k.label)} of this sensor for this time.</text>`;
+  // one lane per rule
+  rules.forEach((r, i) => {
+    const top = TOP + PLOT + AXIS + LANE * i, p = periods[i], bar = top + 15;
+    out += `<text class="tl-text name" x="${L}" y="${top + 11}">${esc(r.name)}${r.enabled ? '' : ' (switched off)'}</text><rect class="tl-lane" x="${L}" y="${bar}" width="${W - L - R}" height="10" rx="2"/>`;
+    p.active.forEach((a) => { out += `<rect class="tl-on${a.guess ? ' guess' : ''}" x="${f1(x(a.a))}" y="${bar}" width="${f1(Math.max(2, x(a.b) - x(a.a)))}" height="10" rx="2"><title>${esc(`active ${tlClock(a.a, week)} – ${tlClock(a.b, week)} (${span(a.b - a.a)})${a.guess ? ': ' + a.guess : ''}`)}</title></rect>`; });
+    p.holds.forEach((a) => { out += `<rect class="tl-hold" x="${f1(x(a.a))}" y="${bar + 6}" width="${f1(Math.max(2, x(a.b) - x(a.a)))}" height="4"><title>${esc(`held by hand as at its ${a.part === 'then' ? 'start' : 'end'}, ${tlClock(a.a, week)} – ${tlClock(a.b, week)}`)}</title></rect>`; });
+    p.failed.forEach((t) => { out += `<line class="tl-fail" x1="${f1(x(t))}" x2="${f1(x(t))}" y1="${bar - 3}" y2="${bar + 13}"><title>${esc(`device not reached at ${tlClock(t, week)}`)}</title></line>`; });
+  });
+  const total = periods.reduce((sum, p) => sum + p.active.filter((a) => !a.guess).reduce((s, a) => s + Math.min(a.b, to) - Math.max(a.a, from), 0), 0);
+  return `<article class="tl-chart"><h3>${esc(k.label[0].toUpperCase() + k.label.slice(1))} (${esc(k.unit)})${rules.length ? ` <span class="sub">rules active for ${esc(span(total))} of this time</span>` : ''}</h3>
+    <svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(`${k.label} of ${room} and when its rules were active`)}">${out}</svg></article>`;
+}
+function showTimeline() {
+  const rooms = tlRooms();
+  $('tl-room').innerHTML = rooms.map((r) => `<option${r === tl.room ? ' selected' : ''}>${esc(r)}</option>`).join('');
+  $('tl-range').querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.range === tl.range ? 'true' : 'false'));
+  const box = $('tl-charts');
+  if (!NAS) box.innerHTML = '<p>Open this app from ShareOS.</p>';
+  else if (!rooms.length) box.innerHTML = '<p>The box has no sensor values yet.</p>';
+  else if (tl.problem) box.innerHTML = `<p class="error">${esc(tl.problem)}</p>`;
+  else if (!tl.data) box.innerHTML = '<p class="sub">loading …</p>';
+  else box.innerHTML = tlKinds(tl.room).map((k) => tlChart(tl.room, k, box.clientWidth)).join('');
+  const rules = ((cfg.rooms[tl.room] || {}).rules || []).length;
+  $('tl-hint').innerHTML = `<span class="tl-key on"></span>rule active <span class="tl-key hold"></span>held by hand <span class="tl-key fail"></span>device not reached <span class="tl-key limit"></span>where a rule starts, dashed: where it ends.
+    ${rules ? '' : 'This sensor has no rules yet. '}The values are the ones the box stores. The times a rule was active come from the log, which the app fills only while it is open (a board keeps its last 32 events): after a long time without the app, a bar may be missing or marked as a guess.`;
 }
 
 /* ---------- editing a rule ---------- */
@@ -627,11 +827,32 @@ async function editRule(room, id) {
   const old = id ? cfg.rooms[room].rules.find((r) => r.id === id) : null;
   if (!old && (cfg.rooms[room] || { rules: [] }).rules.length >= LIMITS.rules) { await tell('No more room', `<p>A board holds at most ${LIMITS.rules} rules.</p>`); return; }
   const r = old || { name: '', enabled: true, dry: false, value: 'temperature', op: 'above', limit: 26, back: 24, for_min: 0, hours: null, device: list[0].id, then: '', after: '', min_on_min: 0, min_off_min: 0 };
-  const d0 = list.find((d) => d.id === r.device) || list[0];
-  const kindOf = (dps, fallback) => (!old ? fallback : !dps ? 'none' : dps === onOff(d0, true) ? 'on' : dps === onOff(d0, false) ? 'off' : 'custom');
-  const thenKind = kindOf(r.then, 'on'), afterKind = kindOf(r.after, 'off');
   const opt = (value, label, chosen) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(label)}</option>`;
-  const box = nas[room] || {};
+  const box = nas[room] || {}, h = r.hours || {}, mask = r.days || EVERY_DAY;
+  // The fields of one device: the first (n '') must be chosen, the second (n '2') may be "none"
+  const deviceFields = (n, p) => {
+    const d = p && list.find((x) => x.id === p.device), known = !!(old && p);
+    const kindOf = (dps, fallback) => (!known ? fallback : !dps ? 'none' : dps === onOff(d, true) ? 'on' : dps === onOff(d, false) ? 'off' : 'custom');
+    const thenKind = kindOf(p && p.then, 'on'), afterKind = kindOf(p && p.after, 'off');
+    const chosen = d ? d.id : n ? '' : list[0].id;
+    const fields = `<div class="pairs">
+        <label>When the rule starts<select name="then_kind${n}">${opt('on', 'switch it on', thenKind)}${opt('off', 'switch it off', thenKind)}${opt('custom', 'set data points…', thenKind)}</select></label>
+        <label>When the rule ends<select name="after_kind${n}">${opt('off', 'switch it off', afterKind)}${opt('on', 'switch it on', afterKind)}${opt('none', 'leave it as it is', afterKind)}${opt('custom', 'set data points…', afterKind)}</select></label>
+      </div>
+      <label data-when="then_kind${n}=custom">Data points at the start, as JSON<input name="then${n}" class="mono" value="${esc(thenKind === 'custom' ? p.then : '{"1":true}')}"></label>
+      <label data-when="after_kind${n}=custom">Data points at the end, as JSON<input name="after${n}" class="mono" value="${esc(afterKind === 'custom' ? p.after : '{"1":false}')}"></label>`;
+    return `<label>${n ? 'Second device' : 'Device'}<select name="device${n}">${n ? opt('', 'none', chosen) : ''}${list.map((x) => opt(x.id, `${x.name}${x.place ? ` (${x.place})` : ''}`, chosen)).join('')}</select></label>
+      ${n ? `<div class="group" data-when="device${n}!=">${fields}</div>` : fields}`;
+  };
+  // One end of the hours: a time of the day, or sunrise / sunset with minutes
+  const edgeFields = (side, label, time) => {
+    const kind = h[side + '_sun'] || 'clock';
+    return `<div class="pairs">
+        <label>${label}<select name="${side}_kind">${opt('clock', 'at a time', kind)}${opt('rise', 'at sunrise', kind)}${opt('set', 'at sunset', kind)}</select></label>
+        <label data-when="${side}_kind=clock">Time<input name="${side}" type="time" value="${esc(h[side] || time)}"></label>
+        <label data-when="${side}_kind!=clock">Minutes after it (before: a minus)<input name="${side}_off" type="number" min="-720" max="720" step="1" value="${esc(h[side + '_off'] || 0)}"></label>
+      </div>`;
+  };
   const html = `
     <label>Name<input name="name" maxlength="40" value="${esc(r.name)}" placeholder="Fan when it is warm"></label>
     <fieldset><legend>When</legend>
@@ -644,20 +865,18 @@ async function editRule(room, id) {
         <label>Ends when it is back at<input name="back" type="number" step="any" value="${esc(r.back)}"></label>
         <label>Must stay past the limit for (minutes)<input name="for_min" type="number" min="0" max="1440" step="any" value="${esc(r.for_min || 0)}"></label>
       </div>
-      <label class="check"><input type="checkbox" name="hours"${r.hours ? ' checked' : ''}> Only between two times of the day</label>
-      <div class="pairs" data-when="hours=true">
-        <label>From<input name="from" type="time" value="${esc(r.hours ? r.hours.from : '17:00')}"></label>
-        <label>To (the rule also ends then)<input name="to" type="time" value="${esc(r.hours ? r.hours.to : '05:00')}"></label>
+      <label class="check"><input type="checkbox" name="hours"${r.hours ? ' checked' : ''}> Only at certain hours of the day</label>
+      <div class="group" data-when="hours=true">
+        ${edgeFields('from', 'From', '17:00')}
+        ${edgeFields('to', 'To (the rule also ends then)', '05:00')}
+      </div>
+      <div class="days" role="group" aria-label="Days of the week"><span>Only on</span>
+        ${DAY_ORDER.map((i) => `<label class="check"><input type="checkbox" name="day${i}"${(mask >> i) & 1 ? ' checked' : ''}> ${DAY_NAMES[i]}</label>`).join('')}
       </div>
     </fieldset>
     <fieldset><legend>Then</legend>
-      <label>Device<select name="device">${list.map((d) => opt(d.id, `${d.name}${d.place ? ` (${d.place})` : ''}`, d0.id)).join('')}</select></label>
-      <div class="pairs">
-        <label>When the rule starts<select name="then_kind">${opt('on', 'switch it on', thenKind)}${opt('off', 'switch it off', thenKind)}${opt('custom', 'set data points…', thenKind)}</select></label>
-        <label>When the rule ends<select name="after_kind">${opt('off', 'switch it off', afterKind)}${opt('on', 'switch it on', afterKind)}${opt('none', 'leave it as it is', afterKind)}${opt('custom', 'set data points…', afterKind)}</select></label>
-      </div>
-      <label data-when="then_kind=custom">Data points at the start, as JSON<input name="then" class="mono" value="${esc(thenKind === 'custom' ? r.then : '{"1":true}')}"></label>
-      <label data-when="after_kind=custom">Data points at the end, as JSON<input name="after" class="mono" value="${esc(afterKind === 'custom' ? r.after : '{"1":false}')}"></label>
+      ${deviceFields('', { device: r.device, then: r.then, after: r.after })}
+      ${deviceFields('2', parts(r)[1] || null)}
     </fieldset>
     <fieldset><legend>Not too often</legend>
       <div class="pairs">
@@ -671,7 +890,7 @@ async function editRule(room, id) {
   const check = (v, f) => {
     const name = f.name.trim(), limit = parseFloat(f.limit), back = parseFloat(f.back), k = KINDS[f.value];
     const part = (x) => { const n = parseFloat(x || '0'); return Number.isFinite(n) && n >= 0 && n <= 1440 ? n : NaN; };
-    const d = list.find((x) => x.id === f.device);
+    const d = list.find((x) => x.id === f.device), d2 = f.device2 ? list.find((x) => x.id === f.device2) : null;
     if (!name) return 'Give the rule a name.';
     if (!k || !Number.isFinite(limit) || !Number.isFinite(back)) return 'The limit and the value it ends at must be numbers.';
     if (f.op === 'above' ? back > limit : back < limit) return f.op === 'above' ? 'A rule that starts above its limit must end at or below it.' : 'A rule that starts below its limit must end at or above it.';
@@ -679,14 +898,32 @@ async function editRule(room, id) {
     if ([forMin, minOn, minOff].some(Number.isNaN)) return 'The minutes must be between 0 and 1440.';
     let hours = null;
     if (f.hours) {
-      if (minutes(f.from) < 0 || minutes(f.to) < 0) return 'Give both times.';
-      if (f.from === f.to) return 'The two times are the same.';
-      hours = { from: f.from, to: f.to };
+      hours = {};
+      for (const side of ['from', 'to']) {
+        const kind = f[side + '_kind'], off = Number(f[side + '_off'] || 0);
+        if (kind === 'clock') {
+          if (minutes(f[side]) < 0) return 'Give both times.';
+        } else {
+          if (!Number.isInteger(off) || off < -720 || off > 720) return 'The minutes before or after sunrise / sunset are a whole number from -720 to 720.';
+          hours[side + '_sun'] = kind;
+          hours[side + '_off'] = off;
+        }
+        // the time is kept too, so it is there again when the rule goes back to it
+        hours[side] = minutes(f[side]) < 0 ? (side === 'from' ? '17:00' : '05:00') : f[side];
+      }
+      if (!hours.from_sun && !hours.to_sun && f.from === f.to) return 'The two times are the same.';
+      if (hours.from_sun && hours.from_sun === hours.to_sun && hours.from_off === hours.to_off) return 'The hours begin and end at the same moment.';
     }
+    const days = DAY_ORDER.reduce((sum, i) => sum + (f['day' + i] ? 1 << i : 0), 0);
+    if (!days) return 'Choose at least one day of the week.';
     if (!d) return 'Choose a device.';
-    const dps = (kind, text) => (kind === 'on' ? onOff(d, true) : kind === 'off' ? onOff(d, false) : kind === 'none' ? '' : cleanDps(text));
+    if (f.device2 && !d2) return 'Choose the second device again.';
+    if (d2 && d2.id === d.id) return 'The second device is the same as the first.';
+    const dps = (dev, kind, text) => (kind === 'on' ? onOff(dev, true) : kind === 'off' ? onOff(dev, false) : kind === 'none' ? '' : cleanDps(text));
     made = { id: old ? old.id : newId(), name, enabled: f.enabled, dry: f.dry, value: f.value, op: f.op, limit, back, for_min: forMin, hours, device: d.id,
-      then: dps(f.then_kind, f.then), after: dps(f.after_kind, f.after), min_on_min: minOn, min_off_min: minOff };
+      then: dps(d, f.then_kind, f.then), after: dps(d, f.after_kind, f.after), min_on_min: minOn, min_off_min: minOff };
+    if (days !== EVERY_DAY) made.days = days;
+    if (d2) made.more = [{ device: d2.id, then: dps(d2, f.then_kind2, f.then2), after: dps(d2, f.after_kind2, f.after2) }];
     return '';
   };
   const answer = await openDialog({ title: old ? `Rule of ${room}` : `New rule for ${room}`, html, wide: true, check,
@@ -763,19 +1000,72 @@ async function pause(room) {
   await save((c) => { const r = roomOf(c, room); r.paused = !r.paused; });
   await send(room);
 }
-async function tryRule(room, id) {
-  const rule = cfg.rooms[room].rules.find((r) => r.id === id), d = rule && deviceBy(rule.device);
+// The devices of a rule by name, and what each part of it does, in words
+const deviceNames = (rule) => parts(rule).map((p) => (deviceBy(p.device) || { name: 'the device' }).name).join(' and ');
+function partSays(rule) {
+  const acts = parts(rule).map((p) => ({ p, d: deviceBy(p.device) })), one = acts.length === 1;
+  const say = (key) => acts.filter((a) => a.p[key]).map((a) => (one ? '' : `${a.d ? a.d.name : 'device'} `) + actionText(a.p[key], a.d)).join(', ');
+  return { then: say('then'), after: say('after') };
+}
+
+// Holds a rule's devices as its start or its end says for a while, or ends such a hold
+async function holdRule(room, id) {
+  const rule = cfg.rooms[room].rules.find((r) => r.id === id);
   if (!rule) return;
+  const board = live[room] && live[room].rules, onBoard = board && board.rules.find((x) => x.id === id), says = partSays(rule);
+  if (stepOf(room).state !== 'ok' || !onBoard) { await tell('Send the rules first', `<p>The board holds a rule as it has it. Press <strong>Send to board</strong> first, then try again.</p>`); return; }
+  if (!(board.format >= 2)) { await tell('Newer firmware needed', `<p>Holding a rule by hand needs firmware v1.6.0 or newer on the board of ${esc(room)}. It runs ${esc(live[room].info.version)}.</p>`); return; }
+  if (!rule.enabled) { await tell('Switched off', '<p>A rule that is switched off switches nothing. Switch it on and send the rules first.</p>'); return; }
+  const opt = (value, label, chosen) => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(label)}</option>`;
+  const choices = [['then', says.then]].concat(says.after ? [['after', says.after]] : []);
+  const r = await openDialog({ title: `Hold "${rule.name}"`,
+    html: `<p>${esc(deviceNames(rule))} ${parts(rule).length > 1 ? 'stay' : 'stays'} as chosen for this long, whatever the ${esc((KINDS[rule.value] || {}).label || 'value')} is. Afterwards the rule decides again and switches if it has to.</p>
+      ${onBoard.hold ? `<p class="warning">Now: ${esc(holdText(rule, onBoard))}.</p>` : ''}
+      ${board.paused || rule.dry ? `<p class="warning">${board.paused ? 'The rules of this sensor are paused' : 'This rule is a dry run'}: the board only writes into the log what it would switch.</p>` : ''}
+      <div class="pairs">
+        <label>Hold it<select name="part">${choices.map(([v, label]) => opt(v, label, 'then')).join('')}</select></label>
+        <label>for<select name="minutes">${HOLD_MINUTES.map((m) => opt(String(m), span(m * 60), '60')).join('')}</select></label>
+      </div>
+      <p class="hint">A hold is kept in the board's memory: if the board restarts, the hold is gone and the devices stay as they are until the rule next starts or ends.</p>`,
+    buttons: [{ label: 'Cancel', value: null }].concat(onBoard.hold ? [{ label: 'End the hold now', value: 'none' }] : [], [{ label: 'Hold', value: 'hold', primary: true }]) });
+  if (!r) return;
+  const part = r.value === 'none' ? 'none' : r.fields.part, mins = r.value === 'none' ? 0 : +r.fields.minutes;
+  let secret;
+  try { secret = await password(room); } catch (e) { note(e.message, true); return; }
+  if (!secret) return;
+  working = true;
+  busy(`Telling ${room}`);
+  try {
+    const serial = now(), sig = fwHmacSha256(signKey(secret), `hold\n${room}\n${serial}\n${id}\n${part}\n${mins}`);
+    const a = await ask(addrOf(room), `/rules/hold?rule=${encodeURIComponent(id)}&part=${part}&minutes=${mins}&serial=${serial}&sig=${sig}`, { method: 'POST', body: '', ms: 15000 });
+    if (!a.j || !a.j.ok) throw new Error((a.j && a.j.error) || `the board answered ${a.status}`);
+    note(part === 'none' ? `The hold of "${rule.name}" is over: the rule decides again.` : `"${rule.name}" is held (${says[part]}) for ${span(mins * 60)}.`);
+    await new Promise((done) => setTimeout(done, 2500));          // the board talks to the devices at its next turn
+    await poll(room);
+    await keepLog();
+  } catch (e) {
+    note(`The hold did not work: ${e.message}.`, true);
+  } finally {
+    working = false;
+    busy('');
+    render();
+  }
+}
+
+async function tryRule(room, id) {
+  const rule = cfg.rooms[room].rules.find((r) => r.id === id);
+  if (!rule) return;
+  const d = { name: deviceNames(rule) }, says = partSays(rule);
   if (stepOf(room).state !== 'ok') { await tell('Send the rules first', `<p>The board tries a rule as it has it. Press <strong>Send to board</strong> first, then try again.</p>`); return; }
   const r = await openDialog({ title: `Try "${rule.name}"`,
-    html: `<p>The board of ${esc(room)} does one part of the rule now, whatever the ${esc((KINDS[rule.value] || {}).label || 'value')} is. That shows whether the board reaches ${esc(d ? d.name : 'the device')}.</p>`,
-    buttons: [{ label: 'Cancel', value: null }].concat(rule.after ? [{ label: `The end: ${actionText(rule.after, d)}`, value: 'after' }] : [], [{ label: `The start: ${actionText(rule.then, d)}`, value: 'then', primary: true }]) });
+    html: `<p>The board of ${esc(room)} does one part of the rule now, whatever the ${esc((KINDS[rule.value] || {}).label || 'value')} is. That shows whether the board reaches ${esc(d.name)}.</p>`,
+    buttons: [{ label: 'Cancel', value: null }].concat(says.after ? [{ label: `The end: ${says.after}`, value: 'after' }] : [], [{ label: `The start: ${says.then}`, value: 'then', primary: true }]) });
   if (!r) return;
   let secret;
   try { secret = await password(room); } catch (e) { note(e.message, true); return; }
   if (!secret) return;
   working = true;
-  busy(`${room} is talking to ${d ? d.name : 'the device'}`);
+  busy(`${room} is talking to ${d.name}`);
   try {
     const serial = now(), sig = fwHmacSha256(signKey(secret), `test\n${room}\n${serial}\n${id}\n${r.value}`);
     const a = await ask(addrOf(room), `/rules/test?rule=${encodeURIComponent(id)}&part=${r.value}&serial=${serial}&sig=${sig}`, { method: 'POST', body: '', ms: 20000 });
@@ -821,7 +1111,7 @@ async function editDevice(id) {
   await save((c) => {
     const i = old ? c.devices.findIndex((x) => x.devId === old.devId) : -1;
     if (i >= 0) c.devices[i] = made; else c.devices.push(made);
-    if (old && old.devId !== made.devId) Object.values(c.rooms).forEach((r) => r.rules.forEach((x) => { if (x.device === old.devId) x.device = made.devId; }));
+    if (old && old.devId !== made.devId) Object.values(c.rooms).forEach((r) => r.rules.forEach((x) => { if (x.device === old.devId) x.device = made.devId; (Array.isArray(x.more) ? x.more : []).forEach((p) => { if (p.device === old.devId) p.device = made.devId; }); }));
   });
 }
 async function deleteDevice(id) {
@@ -845,12 +1135,16 @@ async function readDevice(id) {
 async function settings() {
   const z = zone(), auto = (() => { const old = cfg.tz; cfg.tz = ''; const a = zone(); cfg.tz = old; return a; })();
   const boards = roomNames().map((r) => `<tr><td>${esc(r)}</td><td class="mono">${esc(addrOf(r) || '–')}</td><td>${live[r] && live[r].info ? esc(live[r].info.version) : ''}</td></tr>`).join('');
-  let found = null;
+  let found = null, place = cfg.place;
   const r = await openDialog({ title: 'Settings', wide: true,
     html: `<h3>Time zone of the rules with hours</h3>
       <p>The boards get the time from the internet and work out the local time themselves. In use: <span class="mono">${esc(z.tz)}</span> (${esc(z.from || 'from the clock of this browser')}).
       ${auto.fixed ? 'This time zone is not in the app\'s list, so it is sent without daylight saving: set it by hand below if your clocks change.' : ''}</p>
       <label>Time zone by hand, in POSIX form (empty: from this browser)<input name="tz" class="mono" maxlength="47" value="${esc(cfg.tz)}" placeholder="${esc(auto.tz)}"></label>
+      <h3>Place of the house, for rules with sunrise or sunset</h3>
+      <p>The boards work out sunrise and sunset themselves from these two numbers (a map shows them for any place; two decimals are enough). South and west are negative.</p>
+      <div class="pairs"><label>Latitude (-90 to 90)<input name="lat" inputmode="decimal" value="${esc(cfg.place ? cfg.place.lat : '')}" placeholder="-36.85"></label>
+      <label>Longitude (-180 to 180)<input name="lon" inputmode="decimal" value="${esc(cfg.place ? cfg.place.lon : '')}" placeholder="174.76"></label></div>
       <h3>Boards</h3>
       <div class="scroll"><table><thead><tr><th>Sensor</th><th>Address</th><th>Firmware</th></tr></thead><tbody>${boards || '<tr class="empty"><td colspan="3">None yet.</td></tr>'}</tbody></table></div>
       <div class="pairs"><label>Network of the boards (first three numbers)<input name="net" value="${esc(network())}" placeholder="192.168.1" inputmode="decimal"></label>
@@ -859,6 +1153,13 @@ async function settings() {
     check: async (v, f) => {
       if (f.tz.trim() && !/^[A-Za-z0-9<>+\-:,./]{3,47}$/.test(f.tz.trim())) return 'A POSIX time zone looks like NZST-12NZDT,M9.5.0,M4.1.0/3 (no spaces).';
       if (f.net.trim() && !NET_RE.test(f.net.trim())) return 'The network is three numbers with dots, like 192.168.1.';
+      if (f.lat.trim() || f.lon.trim()) {
+        const lat = Number(f.lat.trim().replace(',', '.')), lon = Number(f.lon.trim().replace(',', '.'));
+        if (!f.lat.trim() || !f.lon.trim() || !Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return 'The place is two numbers: latitude from -90 to 90 and longitude from -180 to 180.';
+        place = { lat: Math.round(lat * 10000) / 10000, lon: Math.round(lon * 10000) / 10000 };
+      } else {
+        place = null;
+      }
       if (f.addr.trim()) {
         if (!ADDR_RE.test(f.addr.trim())) return 'That is not an address.';
         try { found = { addr: f.addr.trim(), info: await fetchInfo(f.addr.trim(), 4000) }; } catch (e) { return `No sensor board answered at ${f.addr.trim()} (${e.message}).`; }
@@ -867,14 +1168,18 @@ async function settings() {
     } });
   if (!r) return;
   keep.set('net', r.fields.net.trim());
-  await save((c) => { c.tz = r.fields.tz.trim(); if (found) c.boards[found.info.room] = { addr: found.addr }; });
+  await save((c) => { c.tz = r.fields.tz.trim(); c.place = place; if (found) c.boards[found.info.room] = { addr: found.addr }; });
   if (found) note(`${found.info.room} answers at ${found.addr}.`);
   await pollAll();
 }
 
 /* ---------- start ---------- */
 
-$('tabs').addEventListener('click', (e) => { const t = e.target.dataset.tab; if (t) { tab = t; keep.set('tab', t); render(); } });
+$('tabs').addEventListener('click', (e) => { const t = e.target.dataset.tab; if (t) { tab = t; keep.set('tab', t); render(); if (t === 'timeline') loadTimeline(); } });
+$('tl-room').addEventListener('change', () => { tl.room = $('tl-room').value; loadTimeline(); });
+$('tl-range').addEventListener('click', (e) => { const r = e.target.dataset.range; if (r && r !== tl.range) { tl.range = r; loadTimeline(); } });
+let tlResize = 0;
+addEventListener('resize', () => { clearTimeout(tlResize); tlResize = setTimeout(() => { if (tab === 'timeline') showTimeline(); }, 150); });
 $('find').addEventListener('click', findBoards);
 $('settings').addEventListener('click', settings);
 $('log-filter').addEventListener('change', showLog);
@@ -888,6 +1193,7 @@ $('rooms').addEventListener('click', (e) => {
   else if (act === 'delete') deleteRule(room, id);
   else if (act === 'toggle') toggleRule(room, id);
   else if (act === 'try') tryRule(room, id);
+  else if (act === 'hold') holdRule(room, id);
   else if (act === 'send') send(room);
   else if (act === 'pause') pause(room);
 });
@@ -909,6 +1215,7 @@ async function tick(now_) {
     await readNas();
     if (tab === 'devices') await loadTuya();
     await pollAll();
+    if (tab === 'timeline') await loadTimeline();
     await autoFind();
   } finally { ticking = false; }
 }
@@ -920,7 +1227,7 @@ async function tick(now_) {
     render();
     return;
   }
-  if (['rules', 'devices', 'log'].includes(keep.get('tab'))) tab = keep.get('tab');
+  if (TABS.includes(keep.get('tab'))) tab = keep.get('tab');
   try {
     const roots = await FS.roots();
     root = (roots.find((r) => r.home) || roots[0] || {}).name || null;

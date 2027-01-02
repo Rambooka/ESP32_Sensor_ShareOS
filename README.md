@@ -287,12 +287,13 @@ What each board answers on port 80:
 
 | Request | Answer |
 | --- | --- |
-| `GET /` | a page for a browser: the values, the board, and the rules with what they did (from v1.5.1) |
+| `GET /` | a page for a browser: the values, the board, and the rules with what they did (from v1.5.1). From v1.6.0 also graphs of the last two hours, lowest and highest of today, how the air feels, the time until the next values are sent, failed readings, WiFi drops and why the board last started |
 | `GET /info` | room, firmware type, version, chip, sensor, address, WiFi signal, running time, the current values |
+| `GET /history` | the last two hours of temperature and humidity, one point a minute, from the board's memory (from v1.6.0) |
 | `POST /identify` | blinks the status LED for 10 seconds, to find the board |
 | `POST /update?type=&version=&sha256=&sig=` | takes the firmware file if the signature and the SHA-256 are right, then restarts |
 | `GET /rules`, `GET /rules/log` | the board's rules and how each stands; what the rules did since the board started |
-| `POST /rules?serial=&sig=`, `POST /rules/test?...` | new rules, or a try of one rule; both only with a signature made with the approval password |
+| `POST /rules?serial=&sig=`, `POST /rules/test?...`, `POST /rules/hold?...` | new rules, a try of one rule, or holding a rule by hand for a while (from v1.6.0); all only with a signature made with the approval password |
 
 Updates from the PC (`tools/ota.py`, the dashboard) keep working as before and
 need no approval: they are protected by the room's MQTT password.
@@ -308,7 +309,11 @@ so they go on working while the NAS and the PC are off.
 The rules are set up in the ShareOS app **SensorBoard Logic** (source in
 [`shareos-apps/apps/sensorboard-logic`](shareos-apps/apps/sensorboard-logic)): it takes the devices
 from the TuyaPulse app, has an editor for the rules, sends them to the board
-and shows how each rule stands and what it did.
+and shows how each rule stands and what it did. A rule can switch two
+devices, run only on some days of the week, and begin or end at sunrise or
+sunset; the app can hold a rule on or off for a while and draws a timeline of
+the values with the times each rule was active. Days, sun times and holds need
+firmware v1.6.0.
 
 - To see what a board is doing without the NAS, open `http://<its address>/`
   in a browser at home (for example `http://192.168.1.95/`): the page shows

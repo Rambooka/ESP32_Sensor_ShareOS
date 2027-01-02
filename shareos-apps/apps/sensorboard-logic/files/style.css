@@ -116,5 +116,35 @@ tr.disabled td:first-child { opacity: .55; }
 #dlg-body label.check input { width: auto; }
 #dlg-body fieldset { border: 1px solid var(--sos-line); border-radius: 8px; padding: 10px 12px; margin: 0; display: grid; gap: 10px; min-width: 0; }
 #dlg-body legend { font-size: 12px; color: var(--sos-muted); padding: 0 6px; }
+#dlg-body .group { display: grid; gap: 10px; min-width: 0; }
+#dlg-body .days { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+#dlg-body .days > span { font-size: 12px; color: var(--sos-muted); }
+#dlg-body select { min-width: 0; }
+
+/* timeline */
+.inline select { background: var(--sos-bg); color: var(--sos-text); border: 1px solid var(--sos-line); border-radius: 6px; padding: 5px 8px; }
+.tl-charts { display: grid; gap: 14px; margin-top: 10px; min-width: 0; overflow-x: auto; }
+.tl-chart h3 { margin: 0 0 4px; color: var(--sos-text); font-weight: 600; }
+.tl-chart h3 .sub { display: inline; margin-left: 8px; font-weight: 400; }
+.tl-chart svg { display: block; max-width: 100%; height: auto; }
+.tl-grid { stroke: var(--sos-line); stroke-width: 1; }
+.tl-text { fill: var(--sos-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tl-text.name { fill: var(--sos-text); font-size: 12px; }
+.tl-line { fill: none; stroke: var(--sos-accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tl-dot { fill: var(--sos-accent); }
+.tl-limit { stroke: var(--sos-warn); stroke-width: 1.5; }
+.tl-limit.back { stroke-dasharray: 5 4; }
+.tl-shade { fill: var(--sos-ok); opacity: .12; }
+.tl-lane { fill: var(--sos-line); opacity: .5; }
+.tl-on { fill: var(--sos-ok); }
+.tl-on.guess { opacity: .4; }
+.tl-hold { fill: var(--sos-warn); }
+.tl-fail { stroke: var(--sos-err); stroke-width: 2; }
+.tl-key { display: inline-block; width: 14px; height: 8px; border-radius: 2px; margin: 0 5px 0 10px; vertical-align: baseline; }
+.tl-key:first-child { margin-left: 0; }
+.tl-key.on { background: var(--sos-ok); }
+.tl-key.hold { background: var(--sos-warn); height: 4px; }
+.tl-key.fail { background: var(--sos-err); width: 2px; height: 12px; vertical-align: middle; }
+.tl-key.limit { background: none; border-top: 2px solid var(--sos-warn); height: 0; vertical-align: middle; }
 .dps { display: flex; flex-wrap: wrap; gap: 4px; }
 .dps span { border: 1px solid var(--sos-line); border-radius: 6px; padding: 0 6px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- The address of a sensor is a link: it opens the board's own page (its
+  values and state right now) in a new tab.
+
 ## 1.0.2
 
 - A window that ShareOS opened without access to the folders of the box says

@@ -1,7 +1,7 @@
 {
   "id": "sensorboard-logic",
   "name": "SensorBoard Logic",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "publisher": "Rambooka",
   "description": {
     "de": "Regeln für die ESP32-Raumsensoren von SensorBoard: Ein Sensor schaltet Tuya-Geräte selbst, etwa einen Ventilator über 26 °C und wieder aus unter 20 °C, auf Wunsch nur zu bestimmten Uhrzeiten. Die Regeln laufen auf dem Sensor; die App richtet sie ein, schickt sie signiert und verschlüsselt an den Sensor und zeigt Zustand und Verlauf. Oberfläche auf Englisch.",

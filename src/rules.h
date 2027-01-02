@@ -8,6 +8,10 @@
 // checks them every 30 s against the same means it publishes and talks to the
 // device itself (local Tuya protocol 3.3 / 3.4 on TCP 6668, no cloud), so they
 // work with no browser open and with the NAS switched off.
+//
+// A rule may be limited to hours of the day (clock times, or sunrise / sunset
+// of the place the app names) and to days of the week, and the app can hold
+// a rule's devices on or off for a while, after which the rule decides again.
 
 #include <mbedtls/aes.h>
 #include <time.h>
@@ -447,6 +451,8 @@ static bool tuyaSet(TuyaLink &link, const RuleDevice &dev, const char *want, cha
 enum { RULE_WAITING, RULE_ACTIVE, RULE_OUTSIDE, RULE_NO_CLOCK, RULE_OFF, RULE_NO_VALUE };
 static const char *const RULE_STATES[] = { "waiting", "active", "outside its hours", "no clock yet", "switched off", "no value" };
 
+static const char *const RULE_SUN[] = { "", "rise", "set" };
+
 static const char *const RULE_VALUES[] = { "temperature", "humidity", "dewpoint", "pressure", "rssi" };
 #define RULE_VALUE_COUNT 5
 
@@ -467,6 +473,9 @@ struct Rule {
   float back;                    // ends when the value is back past this
   uint32_t forS;                 // the value must stay past the limit this long first
   int16_t fromMin, toMin;        // only between these minutes of the day; -1: always
+  uint8_t days;                  // only on these days of the week: bit 0 Sunday ... bit 6 Saturday
+  uint8_t fromSun, toSun;        // 0: fromMin / toMin as they are, 1: sunrise, 2: sunset, plus ...
+  int16_t fromOff, toOff;        // ... this many minutes
   uint32_t minOnS, minOffS;      // shortest time before it may end / start again
   RuleAction then[RULE_ACTIONS_MAX], after[RULE_ACTIONS_MAX];
   uint8_t thenCount, afterCount;
@@ -479,12 +488,18 @@ struct Rule {
   uint32_t changedAt;            // millis() of the last start or end; 0: not since the board started
   float last;                    // the value at the last check
   char note[64];                 // what happened last at the device
+  // held by hand from the app: its devices stay as one part says, for a while
+  uint8_t holdPart;              // 0: not held, 1: as at the start ("then"), 2: as at the end ("after")
+  bool holdPending;              // that part is still to be done at the devices
+  uint32_t holdStart, holdMs;    // millis() when it began, and how long it lasts
 };
 
 struct RuleSet {
   uint32_t serial;               // rises with every set the app sends
   char tz[48];                   // time zone in POSIX form, e.g. NZST-12NZDT,M9.5.0,M4.1.0/3
   bool paused;
+  bool hasPlace;                 // where the house is, for sunrise and sunset
+  float lat, lon;                // degrees, north and east positive
   uint8_t deviceCount, ruleCount;
   RuleDevice devices[RULE_DEVICES_MAX];
   Rule rules[RULES_MAX];
@@ -558,6 +573,17 @@ static int rulesActive()
 //   rule <id> <on 0|1> <dry 0|1> <value> <above|below> <limit> <back> <for s> <from min> <to min> <min on s> <min off s> <name>
 //   then <rule id> <dev> <data points>
 //   after <rule id> <dev> <data points>
+//
+// and, from firmware v1.6.0 on (GET /rules says "format": 2), after the rule
+// they belong to:
+//
+//   place <latitude> <longitude>
+//   days <rule id> <mask 1..127: 1 Sunday, 2 Monday, 4 Tuesday ... 64 Saturday>
+//   sun <rule id> <-|rise|set> <minutes> <-|rise|set> <minutes>
+//
+// "sun" puts the start and/or the end of a rule's hours at sunrise or sunset
+// plus so many minutes (-: the time of the rule line stays). A rule whose
+// hours go over midnight counts for the day it began on.
 
 static char *ruleWord(char *&at)
 {
@@ -619,6 +645,16 @@ static bool ruleDpsOk(const char *dps)
     if ((uint8_t)dps[i] < 0x20 || (uint8_t)dps[i] > 0x7e) return false;
   }
   return true;
+}
+
+// "-": 0, "rise": 1, "set": 2, anything else: -1
+static int ruleSunKind(const char *word)
+{
+  if (!word) return -1;
+  if (strcmp(word, "-") == 0) return 0;
+  if (strcmp(word, "rise") == 0) return 1;
+  if (strcmp(word, "set") == 0) return 2;
+  return -1;
 }
 
 static Rule *ruleById(RuleSet &set, const char *id)
@@ -725,6 +761,7 @@ static bool rulesParse(char *text, RuleSet &set)
           rule.forS = forN;
           rule.fromMin = fromN;
           rule.toMin = toN;
+          rule.days = 127;
           rule.minOnS = minOnN;
           rule.minOffS = minOffN;
           rule.last = NAN;
@@ -753,10 +790,37 @@ static bool rulesParse(char *text, RuleSet &set)
           count++;
         }
       }
+    } else if (strcmp(kind, "place") == 0) {
+      if (!ruleNumber(ruleWord(at), set.lat) || !ruleNumber(ruleWord(at), set.lon) || set.lat < -90 || set.lat > 90 ||
+          set.lon < -180 || set.lon > 180) why = "invalid place";
+      else set.hasPlace = true;
+    } else if (strcmp(kind, "days") == 0) {
+      char *id = ruleWord(at);
+      Rule *rule = id ? ruleById(set, id) : nullptr;
+      if (!rule) why = "days for a rule that is not there";
+      else if (!ruleWhole(ruleWord(at), 1, 127, whole)) why = "invalid days";
+      else rule->days = whole;
+    } else if (strcmp(kind, "sun") == 0) {
+      char *id = ruleWord(at), *from = ruleWord(at), *fromOff = ruleWord(at), *to = ruleWord(at), *toOff = ruleWord(at);
+      Rule *rule = id ? ruleById(set, id) : nullptr;
+      long fromN, toN;
+      int fromSun = ruleSunKind(from), toSun = ruleSunKind(to);
+      if (!rule) why = "sun times for a rule that is not there";
+      else if (rule->fromMin < 0) why = "sun times for a rule without hours";
+      else if (fromSun < 0 || toSun < 0 || !ruleWhole(fromOff, -720, 720, fromN) || !ruleWhole(toOff, -720, 720, toN)) why = "invalid sun times";
+      else {
+        rule->fromSun = fromSun;
+        rule->toSun = toSun;
+        rule->fromOff = fromSun ? fromN : 0;
+        rule->toOff = toSun ? toN : 0;
+      }
     } else {
       why = "unknown line";
     }
     line = next;
+  }
+  for (int i = 0; i < set.ruleCount && !why; i++) {
+    if ((set.rules[i].fromSun || set.rules[i].toSun) && !set.hasPlace) why = "a rule with sunrise or sunset needs the place";
   }
   if (!why && !headed) why = "empty rules text";
   if (!why && !roomOk) why = "the rules do not say which room they are for";
@@ -785,10 +849,14 @@ static void rulesKeepActive()
   prefs.end();
 }
 
+static int sunDay = -1;            // day of the year sunRise and sunSet are for; -1: not worked out
+static int sunRise = 0, sunSet = 0;   // minutes of the local day
+
 static void rulesUseZone()
 {
   setenv("TZ", ruleSet.tz[0] ? ruleSet.tz : "UTC0", 1);
   tzset();
+  sunDay = -1;   // another place or zone: sunrise and sunset are worked out again
 }
 
 static void rulesBegin()
@@ -895,15 +963,83 @@ static bool ruleDo(Rule &rule, uint8_t part)
   return allOk;
 }
 
+// Sunrise and sunset of the local day of "local" at the place of the rules,
+// by the sunrise equation (mean anomaly, equation of the centre, declination,
+// hour angle); good to a minute or two. Where the sun does not rise that day
+// both are at solar noon, where it does not set they are 12 hours from it.
+static void sunUpdate(const struct tm &local)
+{
+  if (sunDay == local.tm_yday) return;
+  const double RAD = 3.14159265358979323846 / 180.0;
+  struct tm noonTm = local;
+  noonTm.tm_hour = 12;
+  noonTm.tm_min = 0;
+  noonTm.tm_sec = 0;
+  double noon = (double)mktime(&noonTm);
+  double lat = ruleSet.lat, lon = ruleSet.lon;
+  // days since noon of 2000-01-01 (UTC): the solar noon here nearest to the clock's noon
+  double n = round(noon / 86400.0 + 2440587.5 - 2451545.0 + lon / 360.0);
+  double mean = n - lon / 360.0;
+  double anomaly = fmod(357.5291 + 0.98560028 * mean, 360.0);
+  double centre = 1.9148 * sin(anomaly * RAD) + 0.02 * sin(2 * anomaly * RAD) + 0.0003 * sin(3 * anomaly * RAD);
+  double lambda = fmod(anomaly + centre + 180.0 + 102.9372, 360.0);
+  double transit = 2451545.0 + mean + 0.0053 * sin(anomaly * RAD) - 0.0069 * sin(2 * lambda * RAD);
+  double sinDec = sin(lambda * RAD) * sin(23.4397 * RAD);
+  double cosDec = cos(asin(sinDec));
+  double cosAngle = (sin(-0.833 * RAD) - sin(lat * RAD) * sinDec) / (cos(lat * RAD) * cosDec);
+  double angle = cosAngle >= 1 ? 0 : cosAngle <= -1 ? 180 : acos(cosAngle) / RAD;
+  for (int i = 0; i < 2; i++) {
+    double julian = transit + (i ? angle : -angle) / 360.0;
+    time_t at = (time_t)((julian - 2440587.5) * 86400.0 + 0.5);
+    struct tm t;
+    localtime_r(&at, &t);
+    (i ? sunSet : sunRise) = t.tm_hour * 60 + t.tm_min;
+  }
+  sunDay = local.tm_yday;
+}
+
+// A rule that needs the clock: it has hours, or not every day of the week
+static bool ruleTimed(const Rule &rule)
+{
+  return rule.fromMin >= 0 || rule.days != 127;
+}
+
+// The minute of the day a rule's hours begin (from) or end
+static int ruleEdge(const Rule &rule, bool from)
+{
+  uint8_t sun = from ? rule.fromSun : rule.toSun;
+  int minute = sun == 0 ? (from ? rule.fromMin : rule.toMin) : (sun == 1 ? sunRise : sunSet) + (from ? rule.fromOff : rule.toOff);
+  return ((minute % 1440) + 1440) % 1440;
+}
+
 static bool ruleInHours(const Rule &rule)
 {
-  if (rule.fromMin < 0) return true;
+  if (!ruleTimed(rule)) return true;
   time_t now = time(nullptr);
   struct tm local;
   localtime_r(&now, &local);
-  int minute = local.tm_hour * 60 + local.tm_min;
-  if (rule.fromMin <= rule.toMin) return minute >= rule.fromMin && minute < rule.toMin;
-  return minute >= rule.fromMin || minute < rule.toMin;   // over midnight
+  bool today = (rule.days >> local.tm_wday) & 1, yesterday = (rule.days >> ((local.tm_wday + 6) % 7)) & 1;
+  if (rule.fromMin < 0) return today;
+  if (rule.fromSun || rule.toSun) sunUpdate(local);
+  int minute = local.tm_hour * 60 + local.tm_min, from = ruleEdge(rule, true), to = ruleEdge(rule, false);
+  if (from == to) return false;
+  if (from < to) return today && minute >= from && minute < to;
+  return (today && minute >= from) || (yesterday && minute < to);   // over midnight: the day it began on counts
+}
+
+// Is the rule held by hand? Ends a hold whose time is over: the devices go
+// back to what the rule says now.
+static bool ruleHeld(Rule &rule, uint32_t now)
+{
+  if (rule.holdPart == 0) return false;
+  if (now - rule.holdStart < rule.holdMs) return true;
+  rule.holdPart = 0;
+  rule.holdPending = false;
+  rule.pending = rule.active ? 1 : 2;
+  rule.failing = false;
+  ruleEvent(rule.id, "hold", rule.last, "over: back to the rule");
+  outf("Rule \"%s\": the hold is over, back to the rule", rule.name);
+  return false;
 }
 
 // Checks every rule against the means of the last 30 s.
@@ -920,51 +1056,57 @@ static void rulesRun(const float *values)
       rule.active = false;
       rule.pending = 0;
       rule.pastSince = 0;
+      rule.holdPart = 0;
       continue;
     }
+    bool held = ruleHeld(rule, now);
     if (isnan(v)) {
       rule.state = RULE_NO_VALUE;
-      continue;
-    }
-    if (rule.fromMin >= 0 && !clockSet()) {
+    } else if (ruleTimed(rule) && !clockSet()) {
       rule.state = RULE_NO_CLOCK;
-      continue;
-    }
-    bool inHours = ruleInHours(rule);
-    bool past = rule.above ? v > rule.limit : v < rule.limit;
-    bool isBack = rule.above ? v < rule.back : v > rule.back;
-    if (!rule.active) {
-      bool rested = rule.changedAt == 0 || now - rule.changedAt >= rule.minOffS * 1000u;
-      if (inHours && past) {
-        if (rule.pastSince == 0) rule.pastSince = now ? now : 1;
-        if (now - rule.pastSince >= rule.forS * 1000u && rested) {
-          rule.active = true;
-          rule.changedAt = now ? now : 1;
-          rule.pending = 1;
-          rule.failing = false;
-          changed = true;
-          ruleEvent(rule.id, "started", v, rule.name);
-          outf("Rule \"%s\" started at %s %.2f", rule.name, RULE_VALUES[rule.value], v);
+    } else {
+      bool inHours = ruleInHours(rule);
+      bool past = rule.above ? v > rule.limit : v < rule.limit;
+      bool isBack = rule.above ? v < rule.back : v > rule.back;
+      if (!rule.active) {
+        bool rested = rule.changedAt == 0 || now - rule.changedAt >= rule.minOffS * 1000u;
+        if (inHours && past) {
+          if (rule.pastSince == 0) rule.pastSince = now ? now : 1;
+          if (now - rule.pastSince >= rule.forS * 1000u && rested) {
+            rule.active = true;
+            rule.changedAt = now ? now : 1;
+            rule.pending = 1;
+            rule.failing = false;
+            changed = true;
+            ruleEvent(rule.id, "started", v, held ? "held from the app: nothing is switched" : rule.name);
+            outf("Rule \"%s\" started at %s %.2f", rule.name, RULE_VALUES[rule.value], v);
+          }
+        } else {
+          rule.pastSince = 0;
         }
       } else {
-        rule.pastSince = 0;
+        bool ran = rule.changedAt == 0 || now - rule.changedAt >= rule.minOnS * 1000u;
+        if ((isBack || !inHours) && ran) {
+          rule.active = false;
+          rule.changedAt = now ? now : 1;
+          rule.pastSince = 0;
+          rule.pending = 2;
+          rule.failing = false;
+          changed = true;
+          const char *why = isBack ? "the value is back" : "its hours are over";
+          ruleEvent(rule.id, "ended", v, held ? "held from the app: nothing is switched" : why);
+          outf("Rule \"%s\" ended at %s %.2f (%s)", rule.name, RULE_VALUES[rule.value], v, why);
+        }
       }
-    } else {
-      bool ran = rule.changedAt == 0 || now - rule.changedAt >= rule.minOnS * 1000u;
-      if ((isBack || !inHours) && ran) {
-        rule.active = false;
-        rule.changedAt = now ? now : 1;
-        rule.pastSince = 0;
-        rule.pending = 2;
-        rule.failing = false;
-        changed = true;
-        ruleEvent(rule.id, "ended", v, isBack ? "the value is back" : "its hours are over");
-        outf("Rule \"%s\" ended at %s %.2f (%s)", rule.name, RULE_VALUES[rule.value], v,
-             isBack ? "the value is back" : "its hours are over");
-      }
+      rule.state = rule.active ? RULE_ACTIVE : inHours ? RULE_WAITING : RULE_OUTSIDE;
     }
-    rule.state = rule.active ? RULE_ACTIVE : inHours ? RULE_WAITING : RULE_OUTSIDE;
-    if (rule.pending != 0 && ruleDo(rule, rule.pending)) rule.pending = 0;
+    // While it is held the rule goes on judging, but the devices stay as the
+    // hold says; what the rule wants is done when the hold is over.
+    if (held) {
+      if (rule.holdPending && ruleDo(rule, rule.holdPart)) rule.holdPending = false;
+    } else if (rule.pending != 0 && ruleDo(rule, rule.pending)) {
+      rule.pending = 0;
+    }
   }
   if (changed) rulesKeepActive();
 }
@@ -1030,7 +1172,7 @@ static void rulesFail(int status, const char *why)
 static void webRules()
 {
   String body;
-  body.reserve(600 + 520 * ruleSet.ruleCount + 140 * ruleSet.deviceCount);
+  body.reserve(700 + 660 * ruleSet.ruleCount + 140 * ruleSet.deviceCount);
   uint32_t now = millis();
   body += "{\"ok\":true,\"serial\":";
   body += ruleSet.serial;
@@ -1041,7 +1183,29 @@ static void webRules()
   body += ",\"time\":";
   body += clockSet() ? (uint32_t)time(nullptr) : 0;
   body += ",\"max_rules\":" STR(RULES_MAX) ",\"max_devices\":" STR(RULE_DEVICES_MAX) ",\"max_actions\":" STR(RULE_ACTIONS_MAX)
-          ",\"max_dps\":" STR(RULE_DPS_MAX) ",\"max_text\":" STR(RULES_DOC_MAX) ",\"devices\":[";
+          ",\"max_dps\":" STR(RULE_DPS_MAX) ",\"max_text\":" STR(RULES_DOC_MAX);
+  // "format": 2 says this firmware knows days, sun times, the place and holds
+  body += ",\"format\":2,\"place\":";
+  if (ruleSet.hasPlace) {
+    char place[40];
+    snprintf(place, sizeof(place), "[%.4f,%.4f]", ruleSet.lat, ruleSet.lon);
+    body += place;
+  } else {
+    body += "null";
+  }
+  if (ruleSet.hasPlace && clockSet()) {
+    time_t t = time(nullptr);
+    struct tm local;
+    localtime_r(&t, &local);
+    sunUpdate(local);
+    body += ",\"sunrise\":";
+    body += sunRise;
+    body += ",\"sunset\":";
+    body += sunSet;
+  } else {
+    body += ",\"sunrise\":null,\"sunset\":null";
+  }
+  body += ",\"devices\":[";
   for (int i = 0; i < ruleSet.deviceCount; i++) {
     const RuleDevice &dev = ruleSet.devices[i];
     if (i) body += ',';
@@ -1081,6 +1245,16 @@ static void webRules()
     body += rule.fromMin;
     body += ",\"to\":";
     body += rule.toMin;
+    body += ",\"days\":";
+    body += rule.days;
+    body += ",\"from_sun\":\"";
+    body += RULE_SUN[rule.fromSun];
+    body += "\",\"from_off\":";
+    body += rule.fromOff;
+    body += ",\"to_sun\":\"";
+    body += RULE_SUN[rule.toSun];
+    body += "\",\"to_off\":";
+    body += rule.toOff;
     body += ",\"min_on\":";
     body += rule.minOnS;
     body += ",\"min_off\":";
@@ -1098,6 +1272,15 @@ static void webRules()
     body += ",\"since\":";
     if (rule.changedAt) body += (now - rule.changedAt) / 1000;
     else body += "null";
+    // how long the value has been past the limit of a rule that has not started yet
+    body += ",\"past\":";
+    if (!rule.active && rule.pastSince) body += (now - rule.pastSince) / 1000;
+    else body += "null";
+    bool held = rule.holdPart != 0 && now - rule.holdStart < rule.holdMs;
+    body += ",\"hold\":\"";
+    body += !held ? "" : rule.holdPart == 1 ? "then" : "after";
+    body += "\",\"hold_left\":";
+    body += held ? (rule.holdMs - (now - rule.holdStart)) / 1000 : 0;
     body += ",\"now\":";
     jsonNumber(body, rule.last);
     body += ",\"note\":";
@@ -1252,7 +1435,8 @@ static void webRulesSet()
   for (int i = 0; i < ruleSet.ruleCount; i++) {
     Rule &old = ruleSet.rules[i];
     const Rule *stays = ruleById(ruleSetNew, old.id);
-    if (old.active && (!stays || !stays->enabled)) {
+    // (the same for one that is held on by hand)
+    if ((old.active || old.holdPart == 1) && (!stays || !stays->enabled)) {
       ruleEvent(old.id, "ended", old.last, stays ? "switched off in the app" : "deleted in the app");
       outf("Rule \"%s\" ended: %s", old.name, stays ? "switched off in the app" : "deleted in the app");
       ruleDo(old, 2);
@@ -1266,6 +1450,12 @@ static void webRulesSet()
       rule.active = old->active && rule.enabled;
       rule.changedAt = old->changedAt;
       rule.pastSince = old->pastSince;
+      if (rule.enabled) {
+        rule.holdPart = old->holdPart;
+        rule.holdPending = old->holdPending;
+        rule.holdStart = old->holdStart;
+        rule.holdMs = old->holdMs;
+      }
     }
   }
   ruleSet = ruleSetNew;
@@ -1344,10 +1534,86 @@ static void webRulesTest()
   web.send(200, "application/json", body);
 }
 
+// POST /rules/hold?rule=<id>&part=then|after|none&minutes=<n>&serial=<n>&sig=<hex>:
+// hold a rule's devices as its start (then) or its end (after) says for so
+// many minutes, whatever the value is; "none" ends a hold. Afterwards the
+// devices go back to what the rule says then. A hold is kept in memory only:
+// a restart ends it without switching.
+// sig = HMAC-SHA256(sign key, "hold\n<room>\n<serial>\n" + "<rule>\n<part>\n<minutes>").
+static void webRulesHold()
+{
+  String id = web.arg("rule"), part = web.arg("part"), minutesText = web.arg("minutes"), serialText = web.arg("serial"), sig = web.arg("sig");
+  if (ident.storeKey[0] == 0) {
+    rulesFail(403, "this board has no approval password: update it once from the PC");
+    return;
+  }
+  long minutes = 0;
+  bool none = part == "none";
+  if (sig.length() != 64 || id.length() == 0 || id.length() > 12 || serialText.length() == 0 || serialText.length() > 10 ||
+      minutesText.length() == 0 || minutesText.length() > 4 || (part != "then" && part != "after" && !none) ||
+      !ruleWhole(minutesText.c_str(), none ? 0 : 1, 1440, minutes)) {
+    rulesFail(400, "rule, part, minutes (1 to 1440), serial and sig are needed");
+    return;
+  }
+  char signKey[65], want[65], head[80], tail[32];
+  uint8_t cryptKey[16];
+  rulesKeys(signKey, cryptKey);
+  snprintf(head, sizeof(head), "hold\n%s\n%s\n", ident.room, serialText.c_str());
+  snprintf(tail, sizeof(tail), "%s\n%s\n%s", id.c_str(), part.c_str(), minutesText.c_str());
+  rulesSign(signKey, head, tail, want);
+  if (!sameText(want, sig.c_str())) {
+    rulesFail(403, "not signed with this board's approval password");
+    return;
+  }
+  char *end;
+  uint32_t serial = strtoul(serialText.c_str(), &end, 10);
+  if (*end || serial <= lastTestSerial) {
+    rulesFail(409, "this request was already made");
+    return;
+  }
+  Rule *rule = ruleById(ruleSet, id.c_str());
+  if (!rule) {
+    rulesFail(404, "the board has no rule with this id: send the rules first");
+    return;
+  }
+  if (!rule->enabled) {
+    rulesFail(409, "this rule is switched off");
+    return;
+  }
+  if (!none && (part == "then" ? rule->thenCount : rule->afterCount) == 0) {
+    rulesFail(409, "this rule sets nothing at that point");
+    return;
+  }
+  lastTestSerial = serial;
+  char note[64];
+  if (none) {
+    if (rule->holdPart != 0) {
+      rule->holdPart = 0;
+      rule->holdPending = false;
+      rule->pending = rule->active ? 1 : 2;
+      rule->failing = false;
+    }
+    strlcpy(note, "ended from the app: back to the rule", sizeof(note));
+  } else {
+    rule->holdPart = part == "then" ? 1 : 2;
+    rule->holdPending = true;
+    rule->holdStart = millis();
+    rule->holdMs = (uint32_t)minutes * 60000u;
+    rule->failing = false;
+    snprintf(note, sizeof(note), "as at its %s for %ld min, from the app", part == "then" ? "start" : "end", minutes);
+  }
+  ruleEvent(rule->id, "hold", rule->last, note);
+  outf("Rule \"%s\" held: %s", rule->name, note);
+  lastRuleRun = millis() - RULE_INTERVAL_MS;   // the devices are set at the next turn of the loop
+  webAllow();
+  web.send(200, "application/json", "{\"ok\":true}");
+}
+
 static void rulesWebBegin()
 {
   web.on("/rules", HTTP_GET, webRules);
   web.on("/rules", HTTP_POST, webRulesSet);
   web.on("/rules/test", HTTP_POST, webRulesTest);
+  web.on("/rules/hold", HTTP_POST, webRulesHold);
   web.on("/rules/log", HTTP_GET, webRulesLog);
 }

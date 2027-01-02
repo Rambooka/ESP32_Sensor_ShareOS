@@ -1,7 +1,7 @@
 {
   "id": "sensorboard-firmwarestore",
   "name": "SensorBoard Firmware Store",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "publisher": "Rambooka",
   "description": {
     "de": "Firmware-Ablage für die ESP32/ESP8266-Raumsensoren von SensorBoard: eine Zeile je Firmware-Typ (Chip und Sensor), Freigabe mit Passwort, die jeder Sensor selbst prüft, Verlauf aller Schritte, Verdrahtungsbild je Typ und Aktualisieren der Sensoren im Heimnetz. Oberfläche auf Englisch.",

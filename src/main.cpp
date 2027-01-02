@@ -614,9 +614,103 @@ static int jsonValue(char *to, int size, const char *name, float value)
 
 static float dewPoint(float degC, float rh);
 
+// The last two hours in the board's memory, one point a minute, for the
+// board's own page. Gone after a restart; the NAS keeps the real history.
+#define HISTORY_SLOTS 120
+#define HISTORY_STEP_MS 60000
+#define HISTORY_NONE INT16_MIN
+static int16_t historyDegC[HISTORY_SLOTS], historyRh[HISTORY_SLOTS];   // hundredths
+static uint8_t historyNext = 0, historyCount = 0;
+static uint32_t lastHistory = 0;
+
+// Lowest and highest of today (of the time since the start on a board without
+// a clock), and what went wrong how often since the start
+static float dayLow[2] = { NAN, NAN }, dayHigh[2] = { NAN, NAN };   // temperature, humidity
+static int dayOf = -1;                 // day of the year they are for; -1: no clock
+static uint32_t sensorReads = 0, sensorErrors = 0, wifiDrops = 0;
+
+static void dayAdd(int which, float value)
+{
+  if (isnan(value)) return;
+  if (isnan(dayLow[which]) || value < dayLow[which]) dayLow[which] = value;
+  if (isnan(dayHigh[which]) || value > dayHigh[which]) dayHigh[which] = value;
+}
+
+// Why the board last started, in words
+static const char *resetReason()
+{
+#ifdef ESP8266
+  static char why[32];
+  strlcpy(why, ESP.getResetReason().c_str(), sizeof(why));
+  return why;
+#else
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "power on";
+    case ESP_RST_SW: return "restart by the firmware (update or settings)";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_BROWNOUT: return "supply voltage too low";
+    case ESP_RST_DEEPSLEEP: return "wake from sleep";
+    case ESP_RST_EXT: return "reset pin";
+    default: return "unknown";
+  }
+#endif
+}
+
+static void historyAdd(float degC, float rh)
+{
+  historyDegC[historyNext] = isnan(degC) ? HISTORY_NONE : (int16_t)lroundf(degC * 100);
+  historyRh[historyNext] = isnan(rh) ? HISTORY_NONE : (int16_t)lroundf(rh * 100);
+  historyNext = (historyNext + 1) % HISTORY_SLOTS;
+  if (historyCount < HISTORY_SLOTS) historyCount++;
+#ifdef HAVE_RULES
+  // a new day by the board's clock: lowest and highest begin again
+  if (clockSet()) {
+    time_t t = time(nullptr);
+    struct tm local;
+    localtime_r(&t, &local);
+    if (local.tm_yday != dayOf) {
+      dayOf = local.tm_yday;
+      dayLow[0] = dayLow[1] = dayHigh[0] = dayHigh[1] = NAN;
+    }
+  }
+#endif
+  dayAdd(0, degC);
+  dayAdd(1, rh);
+}
+
+// GET /history: {"step":60,"age":12,"temperature":[21.5,...],"humidity":[...]},
+// oldest first; "age" is how many seconds ago the last point was taken
+static void webHistory()
+{
+  String body;
+  body.reserve(120 + 14 * historyCount);
+  body += "{\"ok\":true,\"step\":";
+  body += HISTORY_STEP_MS / 1000;
+  body += ",\"age\":";
+  body += (millis() - lastHistory) / 1000;
+  for (int which = 0; which < 2; which++) {
+    const int16_t *slots = which ? historyRh : historyDegC;
+    body += which ? ",\"humidity\":[" : ",\"temperature\":[";
+    for (int i = 0; i < historyCount; i++) {
+      int16_t v = slots[(historyNext + HISTORY_SLOTS - historyCount + i) % HISTORY_SLOTS];
+      if (i) body += ',';
+      if (v == HISTORY_NONE) body += "null";
+      else body += String(v / 100.0f, 1);
+    }
+    body += ']';
+  }
+  body += '}';
+  webAllow();
+  web.sendHeader("Cache-Control", "no-store");
+  web.send(200, "application/json", body);
+}
+
 static void webInfo()
 {
-  char body[800];
+  char body[1200];
   int len = snprintf(body, sizeof(body),
            "{\"app\":\"sensorfw\",\"room\":\"%s\",\"type\":\"%s\",\"version\":\"%s\",\"build\":\"" FW_BUILD "\",\"chip\":\"%s\","
            "\"sensor\":\"%s\",\"ip\":\"%s\",\"mac\":\"%s\",\"rssi\":%d,\"uptime\":%lu,\"heap\":%lu,"
@@ -635,6 +729,20 @@ static void webInfo()
   len += jsonValue(body + len, sizeof(body) - len, "humidity", rh);
   len += jsonValue(body + len, sizeof(body) - len, "dewpoint", dewPoint(degC, rh));
   len += jsonValue(body + len, sizeof(body) - len, "pressure", meanOf(meanHpa));
+  // seconds until the values next go to the broker; null while it is not connected
+  uint32_t since = millis() - lastPublish;
+  if (!mqtt.connected()) len += snprintf(body + len, sizeof(body) - len, ",\"publish_in\":null");
+  else len += snprintf(body + len, sizeof(body) - len, ",\"publish_in\":%lu",
+                       (unsigned long)(!published || since >= PUBLISH_INTERVAL_MS ? 0 : (PUBLISH_INTERVAL_MS - since) / 1000));
+  len += snprintf(body + len, sizeof(body) - len, ",\"publish_every\":%d", PUBLISH_INTERVAL_MS / 1000);
+  // lowest and highest of today ("today": false = since the board started, it has no clock)
+  len += jsonValue(body + len, sizeof(body) - len, "t_low", dayLow[0]);
+  len += jsonValue(body + len, sizeof(body) - len, "t_high", dayHigh[0]);
+  len += jsonValue(body + len, sizeof(body) - len, "h_low", dayLow[1]);
+  len += jsonValue(body + len, sizeof(body) - len, "h_high", dayHigh[1]);
+  len += snprintf(body + len, sizeof(body) - len, ",\"today\":%s,\"reads\":%lu,\"read_errors\":%lu,\"wifi_drops\":%lu,\"reset\":\"%s\"",
+                  dayOf >= 0 ? "true" : "false", (unsigned long)sensorReads, (unsigned long)sensorErrors,
+                  (unsigned long)wifiDrops, resetReason());
   snprintf(body + len, sizeof(body) - len, "}");
   webAllow();
   web.sendHeader("Cache-Control", "no-store");
@@ -804,6 +912,7 @@ static void startWeb()
   }
   web.on("/", HTTP_GET, webPage);
   web.on("/info", HTTP_GET, webInfo);
+  web.on("/history", HTTP_GET, webHistory);
   web.on("/identify", HTTP_POST, webIdentify);
   web.on("/update", HTTP_POST, webUpdateDone, webUpdatePart);
 #ifdef HAVE_RULES
@@ -819,6 +928,7 @@ static void serviceNetwork()
 {
   bool wifiUp = WiFi.status() == WL_CONNECTED;
   if (wifiUp != wifiWasUp) {
+    if (!wifiUp) wifiDrops++;
     wifiWasUp = wifiUp;
     if (wifiUp) outf("WiFi connected, IP %s", WiFi.localIP().toString().c_str());
     else out("WiFi lost, reconnecting...");
@@ -985,15 +1095,22 @@ void loop()
   // WiFi signal goes into the mean as well; it jumps about from read to read
   float rssi = WiFi.status() == WL_CONNECTED ? (float)WiFi.RSSI() : NAN;
   float rh, degC, hPa;
+  sensorReads++;
   if (sensorRead(rh, degC, hPa)) {
     meanAdd(rh, degC, hPa, rssi);
     if (isnan(hPa)) outf("RH=%.1f %%  T=%.1f C", rh, degC);
     else outf("RH=%.1f %%  T=%.1f C  P=%.1f hPa", rh, degC, hPa);
   } else {
     meanAdd(NAN, NAN, NAN, rssi);
+    sensorErrors++;
     out("ERROR: no response from " SENSOR_NAME " on " SENSOR_WHERE);
     // magenta; on a plain LED a longer flash, to tell it from a publish
     flashLed(true, false, true, LED_FLASH_MS * 5);
+  }
+
+  if (lastHistory == 0 || now - lastHistory >= HISTORY_STEP_MS) {
+    lastHistory = now ? now : 1;
+    historyAdd(meanOf(meanDegC), meanOf(meanRh));
   }
 
   // the first publish comes right after connecting, with what there is so far

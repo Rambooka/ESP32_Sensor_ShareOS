@@ -12,6 +12,7 @@
     <h1>SensorBoard Logic</h1>
     <div class="seg" id="tabs" role="group" aria-label="View">
       <button data-tab="rules">Rules</button>
+      <button data-tab="timeline">Timeline</button>
       <button data-tab="devices">Devices</button>
       <button data-tab="log">Log</button>
     </div>
@@ -28,7 +29,22 @@
   <main>
     <section id="tab-rules" aria-label="Rules">
       <div id="rooms" class="rooms"></div>
-      <p class="hint">A rule runs on the sensor board itself, from the board's own values, and the board switches the Tuya device over the home network. The box and this page are only needed to set the rules up. Rules are checked every 30 seconds.</p>
+      <p class="hint">A rule runs on the sensor board itself, from the board's own values, and the board switches the Tuya device over the home network. The box and this page are only needed to set the rules up. Rules are checked every 30 seconds. <strong>Hold</strong> keeps a rule's devices on or off for a while by hand; afterwards the rule decides again.</p>
+    </section>
+
+    <section id="tab-timeline" aria-label="Timeline" hidden>
+      <div class="panel">
+        <div class="row">
+          <h2>Values and when the rules were active</h2>
+          <label class="inline">Sensor <select id="tl-room"></select></label>
+          <div class="seg right" id="tl-range" role="group" aria-label="Time shown">
+            <button data-range="day">24 hours</button>
+            <button data-range="week">7 days</button>
+          </div>
+        </div>
+        <div id="tl-charts" class="tl-charts"></div>
+        <p class="hint" id="tl-hint"></p>
+      </div>
     </section>
 
     <section id="tab-devices" aria-label="Devices" hidden>

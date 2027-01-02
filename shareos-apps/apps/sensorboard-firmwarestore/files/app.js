@@ -269,6 +269,8 @@ async function readNas() {
 const nasAge = (room) => (nas[room] && nas[room].time ? Math.max(0, (nasNow || now()) - nas[room].time) : Infinity);
 
 const urlOf = (addr, path) => `http://${addr}${path}`;
+// The address of a board as a link to the board's own page (values, rules, state), in a new tab
+const boardLink = (addr) => `<a href="${esc(urlOf(addr, '/'))}" target="_blank" rel="noopener" title="Open the page of this board: its values and state right now">${esc(addr)}</a>`;
 async function fetchInfo(addr, ms) {
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), ms);
   try {
@@ -464,7 +466,7 @@ function showSensors(views) {
       + (v.known ? `<button class="small" data-act="sensor" data-room="${esc(v.room)}">Details</button>`
         : `<button class="small" data-act="hide" data-room="${esc(v.room)}" title="For a device that is not one of these sensor boards">Hide</button>`);
     return `<tr><td class="nowrap"><span class="dot ${i ? 'on' : v.known && (live[v.room] || {}).failed ? 'off' : ''}"></span><strong>${esc(v.room)}</strong>${values ? `<span class="sub">${esc(values)}</span>` : ''}</td>
-      <td class="nowrap">${v.type ? esc(typeLabel(v.type)) : '–'}${v.known ? `<span class="sub mono">${esc(v.known.addr)}${i ? ` · ${i.rssi} dBm` : ''}</span>` : ''}</td>
+      <td class="nowrap">${v.type ? esc(typeLabel(v.type)) : '–'}${v.known ? `<span class="sub mono">${boardLink(v.known.addr)}${i ? ` · ${i.rssi} dBm` : ''}</span>` : ''}</td>
       <td class="nowrap">${v.version ? esc(v.version) : '–'}${i && i.build === 'room' ? '<span class="sub" title="A build made for this one room on the PC, not a file from the store">room build</span>' : ''}</td>
       <td class="nowrap">${v.target ? esc(v.target.version) : '–'}</td>
       <td>${v.badges.map((b) => badge(b[0], b[1], b[2])).join(' ')}</td>
@@ -815,7 +817,7 @@ async function sensorDetails(room) {
     const r = await openDialog({ title: `Sensor ${room}`, wide: true,
       html: `<dl class="facts"><dt>State</dt><dd>${v.badges.map((b) => badge(b[0], b[1], b[2])).join(' ')}</dd>
         <dt>Firmware</dt><dd>${esc(v.version || 'unknown')} · ${esc(v.type ? typeLabel(v.type) : 'unknown')}${i ? ` · ${i.build === 'room' ? 'a room build from the PC' : 'a file from the store'}` : ''}</dd>
-        <dt>Address</dt><dd class="mono">${esc(k.addr)}${i ? ' · ' + esc(i.mac) : ''}</dd>
+        <dt>Address</dt><dd class="mono">${boardLink(k.addr)}${i ? ' · ' + esc(i.mac) : ''}</dd>
         ${i ? `<dt>WiFi</dt><dd>${i.rssi} dBm</dd><dt>Running for</dt><dd>${esc(span(i.uptime))}</dd><dt>Broker</dt><dd>${i.mqtt ? 'connected' : 'not connected'}</dd><dt>Free memory</dt><dd>${Math.round(i.heap / 1024)} KB</dd>` : ''}
         ${nas[room] && nas[room].time ? `<dt>Last value on the box</dt><dd>${esc(ago(nas[room].time))}</dd>` : ''}</dl>
         ${i && choices.length && !v.blocked ? `<h3>Install a version by hand</h3><div class="row"><select name="pick" aria-label="Version">${choices.map((f) => `<option value="${esc(f.id)}">${esc(f.version)} · ${esc(typeLabel(f.type))}${f.type !== v.type ? ' (another sensor type)' : ''}</option>`).join('')}</select>
