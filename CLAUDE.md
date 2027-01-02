@@ -18,14 +18,15 @@ to wiring, settings, LED behaviour, the tools or the per-board steps.
   request through the GitHub API). The dense points of before age out of the
   NAS's day within 24 hours; the Day view of SensorBoard should work again
   about 8 hours after the update (2027-01-01 23:05). Not seen yet.
-- **In the tree after v1.5.2, not committed, not tagged** (written 2027-01-02;
-  it would be v1.6.0): rules with days of the week, with hours that begin or
-  end at sunrise / sunset, and held by hand from the app (`POST
-  /rules/hold`); `GET /history`; more in `/info` and on the board's page
-  (next publish, lowest and highest of today, comfort line, WiFi bars,
-  failed readings, why it last started). With it go SensorBoard Logic 1.1.0
-  and Firmware Store 1.0.3 (not installed on the NAS). `ray-office` runs it
-  as `v1.5.2+`; see "Not yet verified on hardware" for what was seen.
+- **v1.6.0** (tagged and pushed 2027-01-02, commit `4e70ab6`): rules with
+  days of the week, hours that begin or end at sunrise / sunset, and holds
+  from the app (`POST /rules/hold`); `GET /history`; more in `/info` and on
+  the board's page. With it go SensorBoard Logic 1.1.0 and Firmware Store
+  1.0.3 (built, **not installed on the NAS**). All three boards run v1.6.0
+  as room builds, sent from the PC 2027-01-02 about 15:55; each answered
+  `/info` with the new values. No store files (`tools/release.py`) and no
+  GitHub Release were made for v1.6.0. What was seen on `ray-office` and
+  what was not: "Not yet verified on hardware".
 - Earlier releases: v1.4.0 was the
   Firmware Store release (identity in flash, type builds, the board's web
   server, `tools/release.py`); v1.5.0 added the rules that switch Tuya
@@ -840,9 +841,9 @@ uncommitted changes. Consequences:
 
 ## Not yet verified on hardware
 
-- Written after v1.5.2 (would be v1.6.0): `ray-office` runs it as an
-  uncommitted build (`v1.5.2+`, sent 2027-01-02 12:05, rules empty again
-  afterwards). Seen there after 3.6 hours: the page with graphs, lowest and
+- v1.6.0: `ray-office` ran it first as an uncommitted build (`v1.5.2+`,
+  2027-01-02 12:05, rules empty again afterwards). Seen there after 3.6
+  hours: the page with graphs, lowest and
   highest, comfort line, countdown, counts and restart reason; `/history`
   full; sunrise 06:05 and sunset 20:43 for Auckland. With a **dry** rule and
   a made-up device: a sun rule without place refused (422), a hold with a
